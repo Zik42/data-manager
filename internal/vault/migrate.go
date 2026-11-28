@@ -101,7 +101,7 @@ func MigrateVault(path string, dryRun bool) (*MigrationReport, error) {
 		if err := os.MkdirAll(backup, 0o700); err != nil {
 			return nil, err
 		}
-		for _, name := range []string{"config.json", "entries", "trees", "trash"} {
+		for _, name := range []string{"config.json", "entries", "trees"} {
 			src := filepath.Join(meta, name)
 			if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
 				continue
