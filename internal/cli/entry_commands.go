@@ -22,7 +22,6 @@ func newImportCmd() *cobra.Command {
 		tags     []string
 		note     string
 		move     bool
-		dedupe   bool
 		pick     bool
 		vaultRef string
 	)
@@ -62,12 +61,10 @@ func newImportCmd() *cobra.Command {
 				}
 			}
 			opts := vault.ImportOptions{
-				Name:         name,
-				Tags:         vault.NormalizeTags(tags),
-				Note:         note,
-				Move:         move,
-				Dedupe:       dedupe,
-				SearchVaults: rt.vaults,
+				Name: name,
+				Tags: vault.NormalizeTags(tags),
+				Note: note,
+				Move: move,
 			}
 			paths := args
 			if pick {
@@ -110,19 +107,14 @@ func newImportCmd() *cobra.Command {
 					Kind:     string(res.Entry.Kind),
 					Size:     res.Entry.Size,
 					Vault:    res.Vault.Path,
-					Path:     res.Vault.DataPath(res.Entry.ID),
-					Deduped:  res.Deduped,
+					Path:     res.Vault.ContentPath(res.Entry),
 					Warnings: res.Warnings,
 				}
 				outputs = append(outputs, out)
 				if !jsonOutput {
 					fmt.Println(out.ID)
 					if !quiet {
-						if out.Deduped {
-							ui.Successf("reused %s (%s, %s) from %s", out.ID, out.Name, ui.HumanSize(out.Size), out.Vault)
-						} else {
-							ui.Successf("imported %s as %s (%s, %s)", out.Name, out.ID, out.Kind, ui.HumanSize(out.Size))
-						}
+						ui.Successf("imported %s as %s (%s, %s)", out.Name, out.ID, out.Kind, ui.HumanSize(out.Size))
 					}
 				}
 			}
@@ -136,7 +128,6 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().StringArrayVarP(&tags, "tag", "t", nil, "tag to attach (repeatable)")
 	cmd.Flags().StringVarP(&note, "note", "m", "", "note to attach")
 	cmd.Flags().BoolVar(&move, "move", false, "remove the source after a successful import")
-	cmd.Flags().BoolVar(&dedupe, "dedupe", false, "reuse an existing blob with identical content")
 	cmd.Flags().BoolVarP(&pick, "pick", "p", false, "choose files or directories with yazi (multiple selection)")
 	cmd.Flags().StringVar(&vaultRef, "vault", "", "import into a specific vault (default: default vault)")
 	return cmd
@@ -149,7 +140,6 @@ type importOutput struct {
 	Size     int64    `json:"size"`
 	Vault    string   `json:"vault"`
 	Path     string   `json:"path"`
-	Deduped  bool     `json:"deduped"`
 	Warnings []string `json:"warnings,omitempty"`
 }
 
@@ -168,7 +158,7 @@ func newGetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			path := loc.Vault.DataPath(loc.Entry.ID)
+			path := loc.Vault.ContentPath(loc.Entry)
 			if jsonOutput {
 				return ui.JSON(os.Stdout, viewFor(loc))
 			}
@@ -180,66 +170,16 @@ func newGetCmd() *cobra.Command {
 	return cmd
 }
 
-type viewOutput struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Kind  string `json:"kind"`
-	Vault string `json:"vault"`
-	Path  string `json:"path"`
-	Raw   string `json:"raw"`
-}
-
-func newViewCmd() *cobra.Command {
-	var (
-		vaultRef string
-		raw      bool
-	)
-	cmd := &cobra.Command{
-		Use:   "view <id|prefix>",
-		Short: "Print the path that open would use",
-		Long:  "Print the path that `data open` would pass to yazi or a file manager. For files this is a disposable symlink with the original name and extension; directories use their real path. Use --raw for the actual UUID path.",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			rt, err := loadRuntime(true)
-			if err != nil {
-				return err
-			}
-			loc, err := rt.resolveOne(args[0], vaultRef)
-			if err != nil {
-				return err
-			}
-			dataPath := loc.Vault.DataPath(loc.Entry.ID)
-			path, err := opener.ViewPath(loc.Entry, dataPath, raw)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return ui.JSON(os.Stdout, viewOutput{
-					ID: loc.Entry.ID, Name: loc.Entry.Name, Kind: string(loc.Entry.Kind),
-					Vault: loc.Vault.Path, Path: path, Raw: dataPath,
-				})
-			}
-			fmt.Println(path)
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&vaultRef, "vault", "", "limit lookup to one vault")
-	cmd.Flags().BoolVar(&raw, "raw", false, "print the actual UUID path")
-	return cmd
-}
-
 func newOpenCmd() *cobra.Command {
 	var (
 		vaultRef string
 		app      bool
 		with     string
-		raw      bool
-		printIt  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "open <id|prefix>",
 		Short: "Open a blob in yazi or a file manager",
-		Long:  "Open a blob in yazi when it is installed and a terminal is available, otherwise fall back to a GUI file manager. File blobs are shown through a disposable symlink with their original name and extension. Use --app to open with the default application, --with for a specific one, or --raw to show the UUID path.",
+		Long:  "Open a blob in yazi when it is installed and a terminal is available, otherwise fall back to a GUI file manager. Use --app to open with the default application or --with for a specific one.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if app && with != "" {
@@ -253,15 +193,7 @@ func newOpenCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			dataPath := loc.Vault.DataPath(loc.Entry.ID)
-			if printIt {
-				path, err := opener.ViewPath(loc.Entry, dataPath, raw)
-				if err != nil {
-					return err
-				}
-				fmt.Println(path)
-				return nil
-			}
+			contentPath := loc.Vault.ContentPath(loc.Entry)
 			if jsonOutput {
 				if err := ui.JSON(os.Stdout, viewFor(loc)); err != nil {
 					return err
@@ -269,19 +201,17 @@ func newOpenCmd() *cobra.Command {
 			}
 			switch {
 			case with != "":
-				return opener.OpenWith(with, loc.Entry, dataPath)
+				return opener.OpenWith(with, contentPath)
 			case app:
-				return opener.OpenApp(loc.Entry, dataPath)
+				return opener.OpenApp(loc.Entry, contentPath)
 			default:
-				return opener.Reveal(loc.Entry, dataPath, raw)
+				return opener.Reveal(loc.Entry, contentPath)
 			}
 		},
 	}
 	cmd.Flags().StringVar(&vaultRef, "vault", "", "limit lookup to one vault")
 	cmd.Flags().BoolVar(&app, "app", false, "open with the default application")
 	cmd.Flags().StringVar(&with, "with", "", "open with a specific application")
-	cmd.Flags().BoolVar(&raw, "raw", false, "open the actual UUID path instead of the pretty name")
-	cmd.Flags().BoolVar(&printIt, "print", false, "print the path that would be opened instead of opening it")
 	return cmd
 }
 
@@ -505,22 +435,23 @@ func newShowCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			e := loc.Entry
+			if e.Kind == vault.KindFile {
+				e.MIME = vault.DetectMIME(loc.Vault.ContentPath(e))
+			}
 			if jsonOutput {
 				return ui.JSON(os.Stdout, viewFor(loc))
 			}
-			e := loc.Entry
 			fmt.Printf("%s %s\n", ui.Bold("ID:"), e.ID)
 			fmt.Printf("%s %s\n", ui.Bold("Name:"), e.Name)
 			fmt.Printf("%s %s\n", ui.Bold("Kind:"), e.Kind)
 			fmt.Printf("%s %s (%d bytes)\n", ui.Bold("Size:"), ui.HumanSize(e.Size), e.Size)
 			fmt.Printf("%s %s\n", ui.Bold("Vault:"), loc.Vault.Path)
-			fmt.Printf("%s %s\n", ui.Bold("Path:"), loc.Vault.DataPath(e.ID))
+			fmt.Printf("%s %s\n", ui.Bold("Path:"), loc.Vault.ContentPath(e))
 			if e.Kind == vault.KindFile {
 				fmt.Printf("%s %s\n", ui.Bold("MIME:"), emptyDash(e.MIME))
-				fmt.Printf("%s %s\n", ui.Bold("SHA256:"), e.SHA256)
 			} else {
 				fmt.Printf("%s %d\n", ui.Bold("Files:"), e.FileCount)
-				fmt.Printf("%s %s\n", ui.Bold("Tree SHA256:"), e.TreeSHA256)
 			}
 			fmt.Printf("%s %s\n", ui.Bold("Mode:"), fmt.Sprintf("%04o", e.Mode))
 			fmt.Printf("%s %s\n", ui.Bold("Created:"), formatTime(e.CreatedAt))
@@ -554,7 +485,7 @@ func newCatCmd() *cobra.Command {
 			if loc.Entry.Kind != vault.KindFile {
 				return errors.New("cat only works with file blobs")
 			}
-			f, err := os.Open(loc.Vault.DataPath(loc.Entry.ID))
+			f, err := os.Open(loc.Vault.ContentPath(loc.Entry))
 			if err != nil {
 				return err
 			}
@@ -624,15 +555,12 @@ func newRenameCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, err = rt.updateEntry(loc, func(e *vault.Entry) bool {
-				e.Name = name
-				if e.Kind == vault.KindFile {
-					e.Ext = filepath.Ext(name)
-				} else {
-					e.Ext = ""
-				}
-				return true
-			})
+			lock, err := loc.Vault.Lock()
+			if err != nil {
+				return err
+			}
+			err = loc.Vault.Rename(loc.Entry, name)
+			loc.Vault.Unlock(lock)
 			if err != nil {
 				return err
 			}
@@ -898,52 +826,12 @@ func findTrash(rt *appCtx, prefix, vaultRef string) (vault.Location, error) {
 	return vault.Location{}, errors.New("not found")
 }
 
-func newRehashCmd() *cobra.Command {
-	var vaultRef string
-	cmd := &cobra.Command{
-		Use:   "rehash <id|prefix>",
-		Short: "Recompute size and hashes after an in-place edit",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			rt, err := loadRuntime(true)
-			if err != nil {
-				return err
-			}
-			loc, err := rt.resolveOne(args[0], vaultRef)
-			if err != nil {
-				return err
-			}
-			lock, err := loc.Vault.Lock()
-			if err != nil {
-				return err
-			}
-			e, err := loc.Vault.LoadEntry(loc.Entry.ID)
-			if err == nil {
-				err = loc.Vault.Rehash(e)
-			}
-			loc.Vault.Unlock(lock)
-			if err != nil {
-				return err
-			}
-			if jsonOutput {
-				return ui.JSON(os.Stdout, entryView{
-					Entry: e, Vault: loc.Vault.Path, VaultName: loc.Vault.Name(), Path: loc.Vault.DataPath(e.ID),
-				})
-			}
-			ui.Successf("rehashed %s (%s, %s)", e.ID, e.Kind, ui.HumanSize(e.Size))
-			return nil
-		},
-	}
-	cmd.Flags().StringVar(&vaultRef, "vault", "", "limit lookup to one vault")
-	return cmd
-}
-
 func viewFor(loc vault.Location) entryView {
 	return entryView{
 		Entry:     loc.Entry,
 		Vault:     loc.Vault.Path,
 		VaultName: loc.Vault.Name(),
-		Path:      loc.Vault.DataPath(loc.Entry.ID),
+		Path:      loc.Vault.ContentPath(loc.Entry),
 	}
 }
 

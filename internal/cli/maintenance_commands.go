@@ -7,28 +7,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	cfg "github.com/Zik42/data-manager/internal/config"
 	"github.com/Zik42/data-manager/internal/opener"
 	"github.com/Zik42/data-manager/internal/ui"
 	"github.com/Zik42/data-manager/internal/vault"
 )
 
 func newDoctorCmd() *cobra.Command {
-	var (
-		quick bool
-		fix   bool
-	)
+	var fix bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Validate vault consistency",
-		Long:  "Check metadata, blob presence, sizes, hashes and directory manifests. By default contents are hashed; --quick skips hashing.",
+		Short: "Validate vault structure and inode availability",
+		Long:  "Check wrapper structure, metadata, orphans, trash/tmp and free inodes. Content hashes are not stored in format 2.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := loadRuntime(false)
@@ -38,7 +33,7 @@ func newDoctorCmd() *cobra.Command {
 			if len(rt.vaults) == 0 {
 				return errors.New("no usable vaults; run `data init` or `data vault add <path>`")
 			}
-			res, err := vault.Doctor(rt.vaults, vault.DoctorOptions{Deep: !quick, Fix: fix})
+			res, err := vault.Doctor(rt.vaults, vault.DoctorOptions{Fix: fix})
 			if err != nil {
 				return err
 			}
@@ -66,6 +61,13 @@ func newDoctorCmd() *cobra.Command {
 				}
 				ui.Table([]string{"SEVERITY", "CODE", "VAULT", "ID", "MESSAGE"}, rows)
 			}
+			for _, ino := range res.Inodes {
+				if ino.Total == 0 {
+					fmt.Fprintf(os.Stderr, "inodes %s: no fixed limit reported by filesystem\n", ino.Vault)
+					continue
+				}
+				fmt.Fprintf(os.Stderr, "inodes %s: %d free of %d (%.1f%% used)\n", ino.Vault, ino.Free, ino.Total, ino.UsedPct)
+			}
 			fmt.Fprintf(os.Stderr, "%s checked: %d error(s), %d warning(s)", ui.Plural(res.Vaults, "vault", "vaults"), res.Errors, res.Warns)
 			if fix {
 				fmt.Fprintf(os.Stderr, ", %d item(s) quarantined/cleaned", res.Fixed)
@@ -74,7 +76,6 @@ func newDoctorCmd() *cobra.Command {
 			return doctorExit(res)
 		},
 	}
-	cmd.Flags().BoolVar(&quick, "quick", false, "skip content hashing")
 	cmd.Flags().BoolVar(&fix, "fix", false, "quarantine orphans and clean stale temporary files")
 	return cmd
 }
@@ -147,7 +148,7 @@ func newMergeCmd() *cobra.Command {
 				if dryRun {
 					ui.Noticef("dry run: no data was written")
 				}
-				ui.Successf("target %s: copied %d, repaired %d, merged %d, skipped %d", res.Target, res.Copied, res.Repaired, res.Merged, res.Skipped)
+				ui.Successf("target %s: copied %d, merged %d, skipped %d", res.Target, res.Copied, res.Merged, res.Skipped)
 				if len(res.Conflicts) > 0 {
 					rows := make([][]string, 0, len(res.Conflicts))
 					for _, c := range res.Conflicts {
@@ -176,7 +177,7 @@ func newGCCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "gc",
-		Short: "Remove old trash, stale temporary files and dead view links",
+		Short: "Remove old trash and stale temporary files",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			age, err := parseAge(older)
@@ -198,12 +199,7 @@ func newGCCmd() *cobra.Command {
 				kind string
 			}
 			var candidates []candidate
-			known := make(map[string]bool)
 			for _, v := range rt.vaults {
-				entries, _ := v.ScanEntries()
-				for _, e := range entries {
-					known[e.ID] = true
-				}
 				trashDir := filepath.Join(v.Meta, "trash")
 				if items, err := os.ReadDir(trashDir); err == nil {
 					for _, item := range items {
@@ -227,21 +223,6 @@ func newGCCmd() *cobra.Command {
 							continue
 						}
 						candidates = append(candidates, candidate{v: v, path: path, size: pathSize(path), kind: "tmp"})
-					}
-				}
-			}
-			cacheDir, err := cfg.CacheDir()
-			if err == nil {
-				viewRoot := filepath.Join(cacheDir, "open")
-				if items, err := os.ReadDir(viewRoot); err == nil {
-					for _, item := range items {
-						if !item.IsDir() {
-							continue
-						}
-						if known[item.Name()] {
-							continue
-						}
-						candidates = append(candidates, candidate{path: filepath.Join(viewRoot, item.Name()), size: pathSize(filepath.Join(viewRoot, item.Name())), kind: "cache"})
 					}
 				}
 			}
@@ -341,80 +322,15 @@ func pathSize(path string) int64 {
 	return total
 }
 
-type dedupeGroup struct {
-	Kind   string   `json:"kind"`
-	Hash   string   `json:"hash"`
-	Size   int64    `json:"size"`
-	Wasted int64    `json:"wasted"`
-	IDs    []string `json:"ids"`
-	Names  []string `json:"names"`
-}
-
-func newDedupeCmd() *cobra.Command {
-	return &cobra.Command{
-		Use:   "dedupe",
-		Short: "Report identical content stored under different ids",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			rt, err := loadRuntime(true)
-			if err != nil {
-				return err
-			}
-			views, scanErrs := rt.allEntries("")
-			scanWarnings(scanErrs)
-			type key struct {
-				kind string
-				hash string
-			}
-			groups := make(map[key][]entryView)
-			for _, view := range views {
-				k := key{kind: string(view.Kind), hash: entryHashValue(view.Entry)}
-				groups[k] = append(groups[k], view)
-			}
-			out := make([]dedupeGroup, 0)
-			for k, group := range groups {
-				if len(group) < 2 {
-					continue
-				}
-				sort.Slice(group, func(i, j int) bool { return group[i].ImportedAt.Before(group[j].ImportedAt) })
-				g := dedupeGroup{Kind: k.kind, Hash: k.hash, Size: group[0].Size, Wasted: group[0].Size * int64(len(group)-1)}
-				for _, view := range group {
-					g.IDs = append(g.IDs, view.ID)
-					g.Names = append(g.Names, view.Name)
-				}
-				out = append(out, g)
-			}
-			sort.Slice(out, func(i, j int) bool { return out[i].Wasted > out[j].Wasted })
-			if jsonOutput {
-				return ui.JSON(os.Stdout, out)
-			}
-			if len(out) == 0 {
-				ui.Successf("no duplicate content found")
-				return nil
-			}
-			var wasted int64
-			rows := make([][]string, 0, len(out))
-			for _, g := range out {
-				wasted += g.Wasted
-				rows = append(rows, []string{ui.ShortID(g.Hash), g.Kind, ui.HumanSize(g.Size), ui.HumanSize(g.Wasted), strings.Join(g.IDs, ", ")})
-			}
-			ui.Table([]string{"HASH", "TYPE", "SIZE", "WASTED", "IDS"}, rows)
-			ui.Noticef("%s, %s can be reclaimed by removing duplicates", ui.Plural(len(out), "duplicate group", "duplicate groups"), ui.HumanSize(wasted))
-			return nil
-		},
-	}
-}
-
 type vaultStats struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	Blobs      int    `json:"blobs"`
-	Files      int    `json:"files"`
-	Dirs       int    `json:"dirs"`
-	Size       int64  `json:"size"`
-	UniqueSize int64  `json:"unique_size"`
-	Trash      int    `json:"trash"`
-	TrashSize  int64  `json:"trash_size"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Blobs     int    `json:"blobs"`
+	Files     int    `json:"files"`
+	Dirs      int    `json:"dirs"`
+	Size      int64  `json:"size"`
+	Trash     int    `json:"trash"`
+	TrashSize int64  `json:"trash_size"`
 }
 
 func newStatsCmd() *cobra.Command {
@@ -432,12 +348,10 @@ func newStatsCmd() *cobra.Command {
 			}
 			out := make([]vaultStats, 0)
 			var total vaultStats
-			globalUnique := make(map[string]bool)
 			for _, v := range rt.vaults {
 				st := vaultStats{Name: v.Name(), Path: v.Path}
 				entries, scanErrs := v.ScanEntries()
 				scanWarnings(scanErrs)
-				unique := map[string]bool{}
 				for _, e := range entries {
 					st.Blobs++
 					st.Size += e.Size
@@ -445,15 +359,6 @@ func newStatsCmd() *cobra.Command {
 						st.Dirs++
 					} else {
 						st.Files++
-					}
-					k := string(e.Kind) + ":" + entryHashValue(e)
-					if !unique[k] {
-						unique[k] = true
-						st.UniqueSize += e.Size
-					}
-					if !globalUnique[k] {
-						globalUnique[k] = true
-						total.UniqueSize += e.Size
 					}
 				}
 				trashDir := filepath.Join(v.Meta, "trash")
@@ -479,10 +384,10 @@ func newStatsCmd() *cobra.Command {
 			}
 			rows := make([][]string, 0, len(out)+1)
 			for _, st := range out {
-				rows = append(rows, []string{st.Name, fmt.Sprintf("%d", st.Blobs), fmt.Sprintf("%d/%d", st.Files, st.Dirs), ui.HumanSize(st.Size), ui.HumanSize(st.UniqueSize), fmt.Sprintf("%d", st.Trash), ui.HumanSize(st.TrashSize)})
+				rows = append(rows, []string{st.Name, fmt.Sprintf("%d", st.Blobs), fmt.Sprintf("%d/%d", st.Files, st.Dirs), ui.HumanSize(st.Size), fmt.Sprintf("%d", st.Trash), ui.HumanSize(st.TrashSize)})
 			}
-			rows = append(rows, []string{"total", fmt.Sprintf("%d", total.Blobs), fmt.Sprintf("%d/%d", total.Files, total.Dirs), ui.HumanSize(total.Size), ui.HumanSize(total.UniqueSize), fmt.Sprintf("%d", total.Trash), ui.HumanSize(total.TrashSize)})
-			ui.Table([]string{"VAULT", "BLOBS", "FILES/DIRS", "SIZE", "UNIQUE", "TRASH", "TRASH SIZE"}, rows)
+			rows = append(rows, []string{"total", fmt.Sprintf("%d", total.Blobs), fmt.Sprintf("%d/%d", total.Files, total.Dirs), ui.HumanSize(total.Size), fmt.Sprintf("%d", total.Trash), ui.HumanSize(total.TrashSize)})
+			ui.Table([]string{"VAULT", "BLOBS", "FILES/DIRS", "SIZE", "TRASH", "TRASH SIZE"}, rows)
 			return nil
 		},
 	}
@@ -569,9 +474,9 @@ func newPickCmd() *cobra.Command {
 			}
 			if openIt {
 				if app {
-					return opener.OpenApp(loc.Entry, loc.Vault.DataPath(loc.Entry.ID))
+					return opener.OpenApp(loc.Entry, loc.Vault.ContentPath(loc.Entry))
 				}
-				return opener.Reveal(loc.Entry, loc.Vault.DataPath(loc.Entry.ID), false)
+				return opener.Reveal(loc.Entry, loc.Vault.ContentPath(loc.Entry))
 			}
 			if jsonOutput {
 				return ui.JSON(os.Stdout, viewFor(loc))

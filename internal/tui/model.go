@@ -39,7 +39,6 @@ const (
 	actionExport
 	actionDeleteSoft
 	actionDeleteHard
-	actionRehash
 )
 
 type sortMode int
@@ -453,9 +452,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "o", "enter":
-		return m.openYazi(false)
-	case "O":
-		return m.openYazi(true)
+		return m.openYazi()
 	case "a":
 		return m.startYaziPicker()
 	case "A":
@@ -488,15 +485,6 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.startInput(actionNote, "Edit note", it.Entry.Note, "optional note")
 	case "x":
 		return m.startInput(actionExport, "Export destination", "", "empty = current directory")
-	case "R":
-		it, ok := m.selected()
-		if !ok {
-			return m, nil
-		}
-		m.target = it
-		m.mode = modeConfirm
-		m.action = actionRehash
-		return m, nil
 	case "g":
 		m.table.GotoTop()
 		return m, nil
@@ -675,16 +663,6 @@ func (m Model) executeConfirm() (tea.Model, tea.Cmd) {
 		}
 		m.reload("")
 		return m, nil
-	case actionRehash:
-		m.busy = true
-		m.setStatus("rehashing...", false)
-		return m, tea.Batch(func() tea.Msg {
-			entry, err := m.backend.rehash(target)
-			if err != nil {
-				return actionDoneMsg{err: err}
-			}
-			return actionDoneMsg{message: "rehashed " + entry.ID, selectID: entry.ID}
-		}, m.spinner.Tick)
 	}
 	return m, nil
 }
@@ -734,12 +712,12 @@ func (m Model) startYaziPicker() (tea.Model, tea.Cmd) {
 	})
 }
 
-func (m Model) openYazi(raw bool) (tea.Model, tea.Cmd) {
+func (m Model) openYazi() (tea.Model, tea.Cmd) {
 	it, ok := m.selected()
 	if !ok {
 		return m, nil
 	}
-	cmd, err := opener.YaziCommand(it.Entry, it.Vault.DataPath(it.Entry.ID), raw)
+	cmd, err := opener.YaziCommand(it.Entry, it.Vault.ContentPath(it.Entry))
 	if err != nil {
 		m.setStatus(err.Error(), true)
 		return m, nil
@@ -880,7 +858,7 @@ func (m Model) detailsView() string {
 	} else if e.MIME != "" {
 		line2 += fmt.Sprintf("   %s %s", label("MIME"), value(e.MIME))
 	}
-	line3 := fmt.Sprintf("%s %s", label("PATH"), value(it.Vault.DataPath(e.ID)))
+	line3 := fmt.Sprintf("%s %s", label("PATH"), value(it.Vault.ContentPath(e)))
 	line4 := fmt.Sprintf("%s %s", label("TAGS"), value(formatTags(e.Tags)))
 	if e.Note != "" {
 		line4 += fmt.Sprintf("   %s %s", label("NOTE"), value(e.Note))
@@ -899,7 +877,7 @@ func (m Model) headerView() string {
 
 func (m Model) footerView() string {
 	return m.styles.dim.Render(truncate(
-		"q quit  o open  a pick  n new  d trash  D delete  r rename  t tags  x export  R rehash  / filter  s sort  ? help",
+		"q quit  o open  a pick  n new  d trash  D delete  r rename  t tags  x export  / filter  s sort  ? help",
 		m.width-1,
 	))
 }
@@ -951,9 +929,6 @@ func (m Model) confirmTitle() string {
 	if m.action == actionDeleteSoft {
 		return "Move to trash"
 	}
-	if m.action == actionRehash {
-		return "Rehash"
-	}
 	return "Confirm"
 }
 
@@ -965,8 +940,6 @@ func (m Model) confirmBody() string {
 		action = "Permanently delete"
 	case actionDeleteSoft:
 		action = "Move to trash"
-	case actionRehash:
-		action = "Recompute hashes for"
 	default:
 		action = "Apply to"
 	}
@@ -988,7 +961,6 @@ func (m Model) helpText() string {
 		"",
 		m.styles.title.Render("Blobs"),
 		"  enter / o     open in yazi",
-		"  O             open raw UUID path in yazi",
 		"  a             import with yazi (multiple selection)",
 		"  A             import by typed path",
 		"  n / N         new empty file / directory",
@@ -998,7 +970,6 @@ func (m Model) helpText() string {
 		"  t             edit tags",
 		"  m             edit note",
 		"  x             export",
-		"  R             rehash after an in-place edit",
 		"  v             cycle default vault",
 		"  ctrl+r        refresh",
 		"",

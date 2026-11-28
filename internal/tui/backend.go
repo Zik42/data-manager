@@ -2,7 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 
 	cfg "github.com/Zik42/data-manager/internal/config"
 	"github.com/Zik42/data-manager/internal/vault"
@@ -126,14 +125,19 @@ func (b *Backend) rename(it item, name string) (*vault.Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return b.update(it, func(e *vault.Entry) {
-		e.Name = name
-		if e.Kind == vault.KindFile {
-			e.Ext = filepath.Ext(name)
-		} else {
-			e.Ext = ""
-		}
-	})
+	lock, err := it.Vault.Lock()
+	if err != nil {
+		return nil, err
+	}
+	defer it.Vault.Unlock(lock)
+	entry, err := it.Vault.LoadEntry(it.Entry.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := it.Vault.Rename(entry, name); err != nil {
+		return nil, err
+	}
+	return entry, nil
 }
 
 func (b *Backend) setTags(it item, tags []string) (*vault.Entry, error) {
@@ -154,22 +158,6 @@ func (b *Backend) export(it item, dest string) (string, error) {
 		dest = expanded
 	}
 	return it.Vault.Export(it.Entry, dest, false)
-}
-
-func (b *Backend) rehash(it item) (*vault.Entry, error) {
-	lock, err := it.Vault.Lock()
-	if err != nil {
-		return nil, err
-	}
-	defer it.Vault.Unlock(lock)
-	entry, err := it.Vault.LoadEntry(it.Entry.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err := it.Vault.Rehash(entry); err != nil {
-		return nil, err
-	}
-	return entry, nil
 }
 
 func (b *Backend) cycleDefault() (string, error) {

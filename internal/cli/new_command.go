@@ -61,7 +61,7 @@ func newNewCmd() *cobra.Command {
 				Kind:  string(res.Entry.Kind),
 				Size:  res.Entry.Size,
 				Vault: res.Vault.Path,
-				Path:  res.Vault.DataPath(res.Entry.ID),
+				Path:  res.Vault.ContentPath(res.Entry),
 			}
 			if jsonOutput {
 				return ui.JSON(os.Stdout, out)

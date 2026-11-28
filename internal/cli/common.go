@@ -170,7 +170,7 @@ func (rt *appCtx) allEntries(vaultRef string) ([]entryView, []error) {
 				Entry:     e,
 				Vault:     v.Path,
 				VaultName: v.Name(),
-				Path:      v.DataPath(e.ID),
+				Path:      v.ContentPath(e),
 			}
 			existing, ok := byID[e.ID]
 			if !ok {
@@ -252,13 +252,6 @@ func sortEntryViews(views []entryView, key string, reverse bool) {
 			views[i], views[j] = views[j], views[i]
 		}
 	}
-}
-
-func entryHashValue(e *vault.Entry) string {
-	if e.Kind == vault.KindDir {
-		return e.TreeSHA256
-	}
-	return e.SHA256
 }
 
 func formatTime(t time.Time) string {

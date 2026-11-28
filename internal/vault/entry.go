@@ -1,14 +1,11 @@
 package vault
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -24,45 +21,31 @@ const (
 	KindDir  Kind = "dir"
 )
 
+// Entry is the in-memory view of a blob. Name, Kind, Ext, Size, FileCount,
+// Mode and CreatedAt are derived from the wrapper directory; only tags, note
+// and imported_at are persisted in the sidecar.
 type Entry struct {
 	Version    int       `json:"version"`
 	ID         string    `json:"id"`
-	Kind       Kind      `json:"kind"`
 	Name       string    `json:"name"`
+	Kind       Kind      `json:"kind"`
 	Ext        string    `json:"ext,omitempty"`
 	MIME       string    `json:"mime,omitempty"`
 	Size       int64     `json:"size"`
-	SHA256     string    `json:"sha256,omitempty"`
-	TreeSHA256 string    `json:"tree_sha256,omitempty"`
 	FileCount  int       `json:"file_count,omitempty"`
 	Mode       uint32    `json:"mode,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	ImportedAt time.Time `json:"imported_at"`
+	CreatedAt  time.Time `json:"created_at,omitempty"`
+	ImportedAt time.Time `json:"imported_at,omitempty"`
 	Tags       []string  `json:"tags,omitempty"`
 	Note       string    `json:"note,omitempty"`
 }
 
-const (
-	TreeKindFile    = "file"
-	TreeKindDir     = "dir"
-	TreeKindSymlink = "symlink"
-)
-
-type TreeEntry struct {
-	Path   string    `json:"path"`
-	Kind   string    `json:"kind"`
-	Size   int64     `json:"size,omitempty"`
-	Mode   uint32    `json:"mode,omitempty"`
-	SHA256 string    `json:"sha256,omitempty"`
-	Target string    `json:"target,omitempty"`
-	MTime  time.Time `json:"mtime,omitempty"`
-}
-
-type Tree struct {
-	Version   int         `json:"version"`
-	RootMode  uint32      `json:"root_mode"`
-	RootMTime time.Time   `json:"root_mtime,omitempty"`
-	Entries   []TreeEntry `json:"entries"`
+type sidecarEntry struct {
+	Version    int       `json:"version"`
+	ID         string    `json:"id"`
+	ImportedAt time.Time `json:"imported_at,omitempty"`
+	Tags       []string  `json:"tags,omitempty"`
+	Note       string    `json:"note,omitempty"`
 }
 
 func NewID() (string, error) {
@@ -95,125 +78,96 @@ func (e *Entry) Validate() error {
 	if e.Mode > 0o7777 {
 		return fmt.Errorf("invalid mode %o", e.Mode)
 	}
-	if e.Kind == KindFile {
-		if !isHexHash(e.SHA256) {
-			return errors.New("file entry has invalid sha256")
-		}
-	} else {
-		if !isHexHash(e.TreeSHA256) {
-			return errors.New("directory entry has invalid tree sha256")
-		}
-	}
 	return nil
 }
 
-func (t *Tree) Normalize() {
-	if t.Version == 0 {
-		t.Version = FormatVersion
+// RootChild returns the single top-level entry inside a blob wrapper.
+func RootChild(wrapper string) (string, os.FileInfo, error) {
+	items, err := os.ReadDir(wrapper)
+	if err != nil {
+		return "", nil, err
 	}
-	for i := range t.Entries {
-		t.Entries[i].Path = filepath.ToSlash(filepath.Clean(t.Entries[i].Path))
+	if len(items) != 1 {
+		return "", nil, fmt.Errorf("%s must contain exactly one entry, found %d", wrapper, len(items))
 	}
-	sort.Slice(t.Entries, func(i, j int) bool { return t.Entries[i].Path < t.Entries[j].Path })
+	name := items[0].Name()
+	info, err := os.Lstat(filepath.Join(wrapper, name))
+	if err != nil {
+		return "", nil, err
+	}
+	return name, info, nil
 }
 
-func (t *Tree) Validate() error {
-	if t.Version == 0 {
-		t.Version = FormatVersion
-	}
-	if t.Version != FormatVersion {
-		return fmt.Errorf("unsupported tree version %d", t.Version)
-	}
-	if t.RootMode > 0o7777 {
-		return fmt.Errorf("invalid root mode %o", t.RootMode)
-	}
-	seen := make(map[string]struct{}, len(t.Entries))
-	for _, e := range t.Entries {
-		p := filepath.ToSlash(e.Path)
-		if p == "" || p == "." || strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") {
-			return fmt.Errorf("unsafe tree path %q", e.Path)
+func loadEntryAt(id, wrapper, sidecar string) (*Entry, error) {
+	var sc sidecarEntry
+	if b, err := os.ReadFile(sidecar); err == nil {
+		if err := json.Unmarshal(b, &sc); err != nil {
+			return nil, fmt.Errorf("parse entry %s: %w", id, err)
 		}
-		if _, ok := seen[p]; ok {
-			return fmt.Errorf("duplicate tree path %q", p)
+		if sc.Version != 0 && sc.Version != FormatVersion {
+			return nil, fmt.Errorf("entry %s uses unsupported version %d", id, sc.Version)
 		}
-		seen[p] = struct{}{}
-		if e.Mode > 0o7777 {
-			return fmt.Errorf("invalid mode for %s", p)
+		if sc.ID != "" && sc.ID != id {
+			return nil, fmt.Errorf("entry filename %s does not match id %s", id, sc.ID)
 		}
-		switch e.Kind {
-		case TreeKindFile:
-			if !isHexHash(e.SHA256) {
-				return fmt.Errorf("invalid sha256 for %s", p)
-			}
-		case TreeKindDir:
-		case TreeKindSymlink:
-			if e.Target == "" {
-				return fmt.Errorf("empty symlink target for %s", p)
-			}
-		default:
-			return fmt.Errorf("invalid kind %q for %s", e.Kind, p)
-		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	return nil
-}
 
-// Hash is a canonical digest of the tree: paths, kinds, modes, sizes, content
-// hashes and symlink targets. Mtimes are deliberately excluded.
-func (t *Tree) Hash() string {
-	copyEntries := append([]TreeEntry(nil), t.Entries...)
-	sort.Slice(copyEntries, func(i, j int) bool { return copyEntries[i].Path < copyEntries[j].Path })
-	h := sha256.New()
-	fmt.Fprintf(h, "data-tree-v1\x00%o\x00", t.RootMode)
-	for _, e := range copyEntries {
-		fmt.Fprintf(h, "%s\x00%s\x00%o\x00%d\x00%s\x00%s\n",
-			filepath.ToSlash(e.Path), e.Kind, e.Mode, e.Size, e.SHA256, e.Target)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func (t *Tree) TotalSize() int64 {
-	var total int64
-	for _, e := range t.Entries {
-		if e.Kind == TreeKindFile {
-			total += e.Size
-		}
-	}
-	return total
-}
-
-func (t *Tree) FileCount() int {
-	var n int
-	for _, e := range t.Entries {
-		if e.Kind == TreeKindFile {
-			n++
-		}
-	}
-	return n
-}
-
-func (v *Vault) LoadEntry(id string) (*Entry, error) {
-	b, err := os.ReadFile(v.EntryPath(id))
+	name, info, err := RootChild(wrapper)
 	if err != nil {
 		return nil, err
 	}
-	var e Entry
-	if err := json.Unmarshal(b, &e); err != nil {
-		return nil, fmt.Errorf("parse entry %s: %w", id, err)
+	e := &Entry{
+		Version:    FormatVersion,
+		ID:         id,
+		Name:       name,
+		ImportedAt: sc.ImportedAt,
+		Tags:       NormalizeTags(sc.Tags),
+		Note:       strings.TrimSpace(sc.Note),
+		CreatedAt:  info.ModTime(),
+		Mode:       uint32(info.Mode().Perm()),
 	}
-	if e.ID != id {
-		return nil, fmt.Errorf("entry filename %s does not match id %s", id, e.ID)
+	switch {
+	case info.Mode().IsRegular():
+		e.Kind = KindFile
+		e.Size = info.Size()
+		e.Ext = filepath.Ext(name)
+	case info.IsDir():
+		e.Kind = KindDir
+		size, files, err := DirStats(filepath.Join(wrapper, name))
+		if err != nil {
+			return nil, err
+		}
+		e.Size = size
+		e.FileCount = files
+	default:
+		return nil, fmt.Errorf("blob %s root entry is not a regular file or directory", id)
 	}
-	if err := e.Validate(); err != nil {
-		return nil, fmt.Errorf("entry %s: %w", id, err)
+	if e.ImportedAt.IsZero() {
+		if wrapperInfo, err := os.Stat(wrapper); err == nil {
+			e.ImportedAt = wrapperInfo.ModTime()
+		}
 	}
-	return &e, nil
+	return e, nil
+}
+
+func (v *Vault) LoadEntry(id string) (*Entry, error) {
+	return loadEntryAt(id, v.BlobPath(id), v.EntryPath(id))
 }
 
 func (v *Vault) SaveEntry(e *Entry) error {
 	if err := e.Validate(); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(e, "", "  ")
+	sc := sidecarEntry{
+		Version:    FormatVersion,
+		ID:         e.ID,
+		ImportedAt: e.ImportedAt,
+		Tags:       NormalizeTags(e.Tags),
+		Note:       strings.TrimSpace(e.Note),
+	}
+	b, err := json.MarshalIndent(sc, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -229,62 +183,28 @@ func (v *Vault) DeleteEntry(id string) error {
 	return err
 }
 
-func (v *Vault) LoadTree(id string) (*Tree, error) {
-	b, err := os.ReadFile(v.TreePath(id))
-	if err != nil {
-		return nil, err
-	}
-	var t Tree
-	if err := json.Unmarshal(b, &t); err != nil {
-		return nil, fmt.Errorf("parse tree %s: %w", id, err)
-	}
-	t.Normalize()
-	if err := t.Validate(); err != nil {
-		return nil, fmt.Errorf("tree %s: %w", id, err)
-	}
-	return &t, nil
-}
-
-func (v *Vault) SaveTree(id string, t *Tree) error {
-	t.Normalize()
-	if err := t.Validate(); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(t, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-	return cfg.WriteFileAtomic(v.TreePath(id), b, 0o600)
-}
-
-func (v *Vault) DeleteTree(id string) error {
-	err := os.Remove(v.TreePath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
-}
-
-// ScanEntries loads every entry sidecar. Parse errors are returned separately
-// so read-only commands can still show the healthy part of the vault.
+// ScanEntries scans wrapper directories, so blobs without sidecars are still
+// visible. Malformed wrappers are reported separately.
 func (v *Vault) ScanEntries() ([]*Entry, []error) {
-	dir := filepath.Join(v.Meta, "entries")
-	items, err := os.ReadDir(dir)
+	items, err := os.ReadDir(v.Path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, []error{fmt.Errorf("%s: entries directory is missing", v.Path)}
-		}
 		return nil, []error{err}
 	}
 	var entries []*Entry
 	var errs []error
 	for _, item := range items {
-		if item.IsDir() || !strings.HasSuffix(item.Name(), ".json") {
+		if item.Name() == MetaDir {
 			continue
 		}
-		id := strings.TrimSuffix(item.Name(), ".json")
-		e, err := v.LoadEntry(id)
+		if !item.IsDir() {
+			errs = append(errs, fmt.Errorf("%s is not a blob wrapper directory; run `data migrate` if this is a v1 vault", filepath.Join(v.Path, item.Name())))
+			continue
+		}
+		if _, err := uuid.Parse(item.Name()); err != nil {
+			errs = append(errs, fmt.Errorf("unknown entry at vault root: %s", item.Name()))
+			continue
+		}
+		e, err := v.LoadEntry(item.Name())
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -295,14 +215,17 @@ func (v *Vault) ScanEntries() ([]*Entry, []error) {
 }
 
 func (v *Vault) EntryIDs() ([]string, error) {
-	items, err := os.ReadDir(filepath.Join(v.Meta, "entries"))
+	items, err := os.ReadDir(v.Path)
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(items))
+	var ids []string
 	for _, item := range items {
-		if !item.IsDir() && strings.HasSuffix(item.Name(), ".json") {
-			ids = append(ids, strings.TrimSuffix(item.Name(), ".json"))
+		if item.Name() == MetaDir || !item.IsDir() {
+			continue
+		}
+		if _, err := uuid.Parse(item.Name()); err == nil {
+			ids = append(ids, item.Name())
 		}
 	}
 	return ids, nil
@@ -344,28 +267,16 @@ func Resolve(vaults []*Vault, prefix string) ([]Location, error) {
 		}
 		ids = append(ids, name)
 	}
-	sort.Strings(ids)
+	sortStrings(ids)
 	return nil, fmt.Errorf("prefix %q is ambiguous: %s", prefix, strings.Join(ids, ", "))
 }
 
-// FindByHash returns all entries with the given content hash.
-func FindByHash(vaults []*Vault, kind Kind, hash string) []Location {
-	var out []Location
-	for _, v := range vaults {
-		entries, _ := v.ScanEntries()
-		for _, e := range entries {
-			if e.Kind != kind {
-				continue
-			}
-			if kind == KindFile && e.SHA256 == hash {
-				out = append(out, Location{Vault: v, Entry: e})
-			}
-			if kind == KindDir && e.TreeSHA256 == hash {
-				out = append(out, Location{Vault: v, Entry: e})
-			}
+func sortStrings(values []string) {
+	for i := 1; i < len(values); i++ {
+		for j := i; j > 0 && values[j] < values[j-1]; j-- {
+			values[j], values[j-1] = values[j-1], values[j]
 		}
 	}
-	return out
 }
 
 func NormalizeTags(tags []string) []string {
@@ -405,12 +316,4 @@ func RemoveTags(e *Entry, tags []string) bool {
 	}
 	e.Tags = out
 	return len(e.Tags) != before
-}
-
-func isHexHash(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	FormatVersion = 1
+	FormatVersion = 2
 	MetaDir       = ".meta"
 )
 
@@ -78,7 +78,6 @@ func Init(path, name string) (*Vault, bool, error) {
 	for _, dir := range []string{
 		meta,
 		filepath.Join(meta, "entries"),
-		filepath.Join(meta, "trees"),
 		filepath.Join(meta, "trash"),
 		filepath.Join(meta, "tmp"),
 	} {
@@ -133,6 +132,9 @@ func Open(path string) (*Vault, error) {
 	if vc.Version == 0 {
 		vc.Version = FormatVersion
 	}
+	if vc.Version == 1 {
+		return nil, fmt.Errorf("vault %s uses format 1; run `data migrate`", p)
+	}
 	if vc.Version != FormatVersion {
 		return nil, fmt.Errorf("unsupported vault format %d in %s", vc.Version, p)
 	}
@@ -168,20 +170,28 @@ func (v *Vault) MetaPath(parts ...string) string {
 	return filepath.Join(elems...)
 }
 
-func (v *Vault) DataPath(id string) string {
+func (v *Vault) BlobPath(id string) string {
 	return filepath.Join(v.Path, id)
+}
+
+func (v *Vault) ContentPath(e *Entry) string {
+	return filepath.Join(v.BlobPath(e.ID), e.Name)
 }
 
 func (v *Vault) EntryPath(id string) string {
 	return filepath.Join(v.Meta, "entries", id+".json")
 }
 
-func (v *Vault) TreePath(id string) string {
-	return filepath.Join(v.Meta, "trees", id+".json")
-}
-
 func (v *Vault) TrashPath(id string) string {
 	return filepath.Join(v.Meta, "trash", id)
+}
+
+func (v *Vault) TrashBlobPath(id string) string {
+	return filepath.Join(v.TrashPath(id), "blob")
+}
+
+func (v *Vault) TrashEntryPath(id string) string {
+	return filepath.Join(v.TrashPath(id), "entry.json")
 }
 
 func (v *Vault) TmpDir() string {

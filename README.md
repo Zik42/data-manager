@@ -1,39 +1,49 @@
 # data-manager
 
-`data` is a small CLI for a personal, UUID-addressed data vault. It stores files
-and whole directory trees as blobs and keeps the original names, tags and
-hashes in a hidden `.meta` directory.
+`data` is a small CLI for a personal, UUID-addressed data vault. Every blob is
+a UUID-named directory containing the real file or directory, so names and
+extensions are the actual filesystem names.
+
+```
+vault/
+├── .meta/
+│   ├── config.json
+│   ├── entries/<uuid>.json
+│   ├── trash/
+│   └── tmp/
+├── <uuid>/
+│   └── report.pdf
+└── <uuid>/
+    └── my-project/
+        ├── go.mod
+        └── ...
+```
 
 ```
 data import ~/Downloads/report.pdf
 # 019b2c3d-...
 
 data get 019b2c3d-...
-# /home/zik/vault/019b2c3d-...
+# /home/zik/vault/019b2c3d-.../report.pdf
 
 data open 019b2c3d-...
 ```
 
-Directory imports are blobs too:
-
-```
-data import ~/projects/my-app
-# vault/<uuid>/ is the project tree, filenames preserved
-cd "$(data get <uuid>)"
-```
+Renaming `report.pdf` in yazi or in the vault itself changes the real name.
+There is no presentation symlink and no name metadata to synchronize.
 
 ## Features
 
-- UUIDv7-named blobs; original names and extensions are metadata.
-- Files and directory trees; contents are copied as-is, symlinks preserved.
-- SHA-256 integrity checks, directory tree manifests, and `data doctor`.
-- Multiple vaults with a union view and safe `data merge`.
+- UUIDv7 blob directories with one real file/directory inside.
+- Names, kinds, extensions, sizes and modes are derived from the filesystem.
+- Minimal sidecar metadata: tags, note and `imported_at`.
+- Multiple vaults with a union view and `data merge`.
 - Soft delete to a trash, restore, and `data gc`.
-- Tags, search, prefixes, JSON output, shell completion and optional `fzf` picker.
 - Interactive dashboard (`data -i`) for browsing and managing blobs.
 - Yazi multi-select picker for `data import --pick` and dashboard adds.
 - Extension filters in `data list` and `data find`.
 - `data open` launches yazi when it is available.
+- `data doctor` checks structure and free inode availability.
 
 ## Install
 
@@ -58,11 +68,10 @@ make install                 # ~/.local/bin/data-manager + ~/.local/bin/data
 data init ~/vault            # create and register a vault
 data import ~/photo.jpg -t photos
 data list
-data get <id>                # path to the raw blob
-data view <id>               # pretty path for scripts / external tools
+data get <id>                # /home/zik/vault/<uuid>/photo.jpg
 data open <id>               # open in yazi (or a GUI file manager)
 data open --app <id>         # open with the default application
-data export <id> ~/Desktop   # copy out under the original name
+data export <id> ~/Desktop   # copy out under the real name
 data -i                      # interactive dashboard
 ```
 
@@ -71,22 +80,21 @@ stderr, so scripts can use the id directly.
 
 ### New empty blobs
 
-`data new` creates an empty file blob. Without `--name`, its display name is
-the same UUID as its id:
+`data new` creates an empty file blob. Without `--name`, its root name is the
+same UUID as its id:
 
 ```sh
 id=$(data new)
 path=$(data get "$id")
 cp something "$path"
-data rehash "$id"
 
-data new --name notes.txt          # display name and export name are notes.txt
-data new --dir --name project      # empty directory blob
+data new --name notes.txt          # <uuid>/notes.txt
+data new --dir --name project      # <uuid>/project/
 ```
 
-A new file is created with mode `0600`, a new directory with `0700`. Until you
-write into it, the blob is empty and `data export <id>` uses the display name
-(or the UUID if no name was given).
+A new file is created with mode `0600`, a new directory with `0700`. There is
+no hash or rehash step: edit the real file and the next `data list`/`get` sees
+the current size and name.
 
 ### Picking files with yazi
 
@@ -96,8 +104,8 @@ data import --pick ~/Downloads
 ```
 
 Yazi opens as a picker. Select one or more files/directories with Space and
-press Enter to import all of them. `--tag`, `--note`, `--move` and `--dedupe`
-still apply to the batch.
+press Enter to import all of them. `--tag`, `--note` and `--move` apply to the
+whole batch.
 
 ### Filtering by extension
 
@@ -108,32 +116,62 @@ data find report --ext pdf
 ```
 
 The extension is matched case-insensitively; the leading dot is optional.
+Compound suffixes such as `tar.gz` work too.
 
 ## Vault format
 
 ```
 vault/
 ├── .meta/
-│   ├── config.json           # format version, vault id, name
-│   ├── entries/<uuid>.json   # metadata for each blob
-│   ├── trees/<uuid>.json     # manifest for directory blobs
-│   ├── trash/<uuid>/         # soft-deleted blobs
+│   ├── config.json           # format version 2, vault id, name
+│   ├── entries/<uuid>.json   # tags, note, imported_at
+│   ├── trash/<uuid>/
+│   │   ├── blob/             # the wrapper directory
+│   │   └── entry.json
 │   └── tmp/                  # atomic imports
-├── <uuid>                    # file blob
-└── <uuid>/                   # directory blob
-    ├── go.mod
-    └── ...
+├── <uuid>/                   # wrapper directory
+│   └── <name>                # file or directory
 ```
 
 - A blob id is a UUIDv7 and never changes.
-- File blobs store `size`, `sha256`, `mime`, mode and timestamps.
-- Directory blobs store a manifest with per-file hashes, modes and symlink
-  targets; `tree_sha256` identifies the whole tree.
-- Metadata is written atomically. Imports are copied into `.meta/tmp` and
-  renamed into place.
-- A vault is a normal directory: it can be copied, backed up, or synced. Because
-  blobs are UUID-named, two vaults can even be merged with `cp -n`; `data merge`
-  does it safely and verifies content.
+- `<uuid>/` contains exactly one root entry.
+- The root entry name is the real filename/dirname.
+- Sidecar metadata is optional and minimal:
+
+```json
+{
+  "version": 2,
+  "id": "01a21...",
+  "tags": ["..."],
+  "note": "...",
+  "imported_at": "..."
+}
+```
+
+- No content hashes are stored. `data doctor` validates structure, not bit rot.
+- Imports are copied into `.meta/tmp/<uuid>/<name>` and renamed into place.
+
+### Migrating from format 1
+
+Format 1 stored file blobs as `vault/<uuid>` and kept names/hashes in
+`.meta/entries`. Format 2 wraps every blob as `vault/<uuid>/<name>`.
+
+```sh
+data migrate --dry-run
+data migrate --yes
+```
+
+The migration:
+
+- wraps file and directory blobs using rename, without copying data;
+- writes minimal v2 sidecars;
+- migrates trash wrappers;
+- removes `.meta/trees`;
+- writes `.meta/v1-backup-<timestamp>`;
+- switches the vault to format 2.
+
+Make a vault backup before the first run. Format 1 is not supported after the
+upgrade.
 
 ## Multiple vaults
 
@@ -147,43 +185,27 @@ data merge /mnt/backup/vault --into ~/vault
 ```
 
 All registered vaults are visible to `list`, `find`, `get` and `open`. New
-imports go to the default vault unless `--vault` is given. Merge never
-overwrites: the same UUID with different content is reported as a conflict.
+imports go to the default vault unless `--vault` is given.
 
-## Opening files and extensions
+`data merge` only copies UUIDs missing in the target. If the UUID already
+exists, it is treated as the same blob: tags are unioned and the target's name
+wins. Content is not compared because no hashes are stored.
 
-Blobs have no extension. The original name and MIME type are stored in the
-entry. `data open` uses yazi by default when it is installed and the command is
-running in a terminal. It creates a disposable symlink in the cache with the
-original name:
+## Opening, paths and editing
 
-```
-~/.cache/data-manager/open/<uuid>/report.pdf -> ~/vault/<uuid>
-```
+`data get <id>` is the only command that prints a path. It returns the real
+`vault/<uuid>/<name>` for both files and directories.
 
-Yazi, a GUI file manager or `xdg-open` therefore see a normal `report.pdf`.
-Directory blobs are opened directly because the names inside are already
-preserved. `data open --raw` opens the actual UUID path, and `data get` always
-returns the raw path. `data open --app` uses the default application,
-`--with APP` a specific one, and `--print` prints the path that would be opened.
+`data open <id>` opens that real path in yazi, or falls back to Nautilus,
+Dolphin, Thunar, Nemo or `xdg-open`. `--app` opens with the default application;
+`--with APP` uses a specific one. `FILE_MANAGER` overrides the opener.
 
-`data view` is the script-friendly version of that:
+Because the file is real:
 
-```sh
-data view <id>          # pretty path with the original name/extension
-data view --raw <id>    # raw UUID path, same as data get
-```
-
-For directories both forms return the real directory path.
-
-`FILE_MANAGER` overrides the default opener. If yazi is absent, the command
-falls back to Nautilus, Dolphin, Thunar, Nemo or `xdg-open`.
-
-The presentation symlink is not a copy. In-place edits are visible, but editors
-that save by replacing the file may replace the symlink instead of the blob.
-For reliable editing use `data export`, edit, `data import --move`, or edit
-`$(data get <id>)` and run `data rehash <id>`. Rehash is also needed after
-intentional edits to directory blobs.
+- rename and edit work in place;
+- symlinks inside directory blobs work normally;
+- the next `data list`/`data get` reflects the new name and size;
+- deleting the file in yazi deletes the stored data (not a disposable link).
 
 ## Dashboard
 
@@ -191,15 +213,12 @@ intentional edits to directory blobs.
 data -i
 ```
 
-`data -i` opens a full-screen dashboard over all registered vaults. It shows
-the same metadata as `data list` and lets you manage blobs without leaving the
-terminal:
+`data -i` opens a full-screen dashboard over all registered vaults:
 
 ```
 ↑/k ↓/j     move
 g / G       top / bottom
 enter / o   open in yazi
-O           open the raw UUID path in yazi
 a           import with yazi (space selects multiple)
 A           import by typed path
 n / N       new empty file / directory
@@ -209,7 +228,6 @@ r           rename
 t           edit tags
 m           edit note
 x           export
-R           rehash
 v           cycle the default vault
 /           filter
 s           cycle sort
@@ -218,10 +236,8 @@ Ctrl+r      refresh
 q           quit
 ```
 
-`a` launches yazi as a picker: select any number of files or directories with
-Space and press Enter. `A` is the manual path prompt. Imports and exports run in
-the background with a spinner. `--no-color` and `NO_COLOR` are respected. The
-dashboard needs an interactive terminal.
+Imports and exports run in the background with a spinner. `--no-color` and
+`NO_COLOR` are respected. The dashboard needs an interactive terminal.
 
 ## Commands
 
@@ -229,10 +245,9 @@ dashboard needs an interactive terminal.
 data -i [--no-color]             # interactive dashboard
 data init [path] [--name NAME] [--default]
 data new [--name NAME] [--dir] [-t TAG] [-m NOTE] [--vault V]
-data import [--pick [start-dir]] | <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
+data import [--pick [start-dir]] | <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--vault V]
 data get <id|prefix> [--vault V]
-data view <id|prefix> [--raw] [--vault V]
-data open <id|prefix> [--app] [--with APP] [--raw] [--print] [--vault V]
+data open <id|prefix> [--app] [--with APP] [--vault V]
 data list [--ext EXT] [--tag T] [--kind file|dir] [--vault V] [--sort KEY] [--limit N] [--ids] [--long]
 data show <id|prefix> [--json] [--vault V]
 data cat <id|prefix> [--vault V]
@@ -243,15 +258,14 @@ data tag add|rm <id|prefix> <tag>...
 data tag list <id|prefix>
 data rm <id|prefix> [--hard] [--yes] [--vault V]
 data restore <id|prefix> [--vault V]
-data rehash <id|prefix> [--vault V]
 data vault add|remove|list|use ...
 data merge [vault...] [--all] [--into V] [--dry-run]
-data doctor [--quick] [--fix]
+data doctor [--fix]
 data gc [--older 30d] [--dry-run] [--yes]
-data dedupe
 data stats
 data recent [--limit N]
 data pick [--open] [--app]
+data migrate [--vault V] [--dry-run] [--yes]
 data completion bash|zsh|fish
 data version
 ```
@@ -260,21 +274,22 @@ Global flags: `--json`, `--quiet`, `--no-color`.
 
 ## Doctor
 
-By default `data doctor` checks every blob, including content hashes. `--quick`
-skips hashing. It reports:
+`data doctor` checks structure and inode availability:
 
-- invalid metadata and mismatched vault/entry ids;
-- missing blobs, kind or size mismatches, hash mismatches;
-- missing or broken directory tree manifests and modified trees;
-- orphan blobs, orphan manifests and entries without data;
-- conflicting UUIDs across vaults and duplicate content;
-- stale temporary files and unmanaged files at the vault root.
+- every UUID entry is a wrapper directory with exactly one file/directory;
+- sidecars are valid and not orphaned;
+- trash wrappers and temporary files;
+- unmanaged entries at the vault root;
+- leftover v1 tree manifests;
+- duplicate vault ids;
+- free inodes on each vault filesystem (error below 1000, warning below 5%);
+  on XFS-like filesystems without a fixed inode limit it says so.
 
-`--fix` only does safe repairs: quarantines orphans into
-`.meta/quarantine/<timestamp>/`, removes stale temp files and never deletes
-hash-mismatched data. The report reflects the pre-fix state, so run
-`data doctor` again after a repair. Exit codes: `0` clean, `1` warnings,
-`2` errors.
+It does not verify content hashes because format 2 does not store them.
+`--fix` quarantines orphan sidecars, stale temp files and leftover tree
+manifests into `.meta/quarantine/<timestamp>/`.
+
+Exit codes: `0` clean, `1` warnings, `2` errors.
 
 ## Configuration
 
@@ -291,19 +306,20 @@ The user config lives at `~/.config/data-manager/config.json`:
 Environment overrides:
 
 - `DATA_CONFIG` — config file path;
-- `DATA_CACHE` — cache directory;
 - `DATA_VAULT` — use only this vault;
 - `DATA_VAULTS` — colon-separated ad-hoc vault list.
 
 ## Notes and limitations
 
-- SHA-256 is an integrity/consistency tool, not a signature. Someone with write
-  access can change both a blob and its metadata. Encryption is not implemented.
+- There are no content hashes: no bit-rot verification and no dedupe command.
+- `data merge` trusts UUID identity and does not compare content.
+- Editing or deleting the real file in yazi affects the stored data.
 - File modes and mtimes are preserved; ACLs and extended attributes are not.
 - Symlinks are preserved and never followed during recursive imports. Special
   files (sockets, FIFOs, devices) are rejected.
-- The presentation cache is disposable and can be cleaned by `data gc`.
-- `dedupe` reports duplicate content; it does not delete anything.
+- Directory sizes and file counts are computed by walking the tree, so `list`
+  can be slower for huge directories.
+- Format 1 is not supported; run `data migrate` once.
 
 ## Development
 

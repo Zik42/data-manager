@@ -13,79 +13,14 @@ import (
 	"github.com/Zik42/data-manager/internal/vault"
 )
 
-// ViewLink returns a disposable path that carries the original filename and
-// extension. For directories the real blob path is used, because names inside
-// the directory are already human friendly.
-func ViewLink(e *vault.Entry, dataPath string) (string, error) {
-	if e.Kind == vault.KindDir {
-		return dataPath, nil
-	}
-	root, err := cfg.CacheDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(root, "open", e.ID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	name, err := vault.SanitizeName(e.Name)
-	if err != nil {
-		name = e.ID
-	}
-	link := filepath.Join(dir, name)
-	abs, err := filepath.Abs(dataPath)
-	if err != nil {
-		return "", err
-	}
-	if target, err := os.Readlink(link); err == nil && target == abs {
-		return link, nil
-	}
-	// The cache directory is disposable. Remove stale presentation entries.
-	if items, err := os.ReadDir(dir); err == nil {
-		for _, item := range items {
-			if item.Name() != name {
-				_ = os.RemoveAll(filepath.Join(dir, item.Name()))
-			}
-		}
-	}
-	_ = os.RemoveAll(link)
-	tmp := link + ".tmp-link"
-	_ = os.RemoveAll(tmp)
-	if err := os.Symlink(abs, tmp); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, link); err != nil {
-		_ = os.Remove(tmp)
-		return "", err
-	}
-	return link, nil
-}
-
-// ViewPath returns the path used for presentation. With raw set, it is the
-// actual UUID path; otherwise files use a human-named symlink.
-func ViewPath(e *vault.Entry, dataPath string, raw bool) (string, error) {
-	if raw {
-		return dataPath, nil
-	}
-	path, err := ViewLink(e, dataPath)
-	if err != nil {
-		return dataPath, nil
-	}
-	return path, nil
-}
-
-// Reveal opens the blob in yazi when available and interactive, otherwise in a
-// GUI file manager. raw shows the actual UUID path; files normally use a
-// human-named symlink.
-func Reveal(e *vault.Entry, dataPath string, raw bool) error {
-	path, err := ViewPath(e, dataPath, raw)
-	if err != nil {
-		return err
-	}
+// Reveal opens the real blob content in yazi when available and interactive,
+// otherwise in a GUI file manager.
+func Reveal(e *vault.Entry, contentPath string) error {
+	path := contentPath
 	if fm := os.Getenv("FILE_MANAGER"); fm != "" {
 		if filepath.Base(fm) == "yazi" {
 			if !isTerminal() {
-				return errors.New("yazi requires an interactive terminal; use --app or --print")
+				return errors.New("yazi requires an interactive terminal; use --app")
 			}
 			return RunInteractive(fm, path)
 		}
@@ -131,23 +66,33 @@ func Reveal(e *vault.Entry, dataPath string, raw bool) error {
 	}
 }
 
-// YaziCommand builds an interactive yazi command for use with tea.ExecProcess.
-func YaziCommand(e *vault.Entry, dataPath string, raw bool) (*exec.Cmd, error) {
+// YaziCommand builds an interactive yazi command for tea.ExecProcess.
+func YaziCommand(e *vault.Entry, contentPath string) (*exec.Cmd, error) {
 	if !has("yazi") {
 		return nil, errors.New("yazi is not installed")
 	}
-	path, err := ViewPath(e, dataPath, raw)
-	if err != nil {
-		return nil, err
+	return exec.Command("yazi", contentPath), nil
+}
+
+// OpenApp opens a blob with its default application.
+func OpenApp(e *vault.Entry, contentPath string) error {
+	if runtime.GOOS == "darwin" && has("open") {
+		return launch("open", contentPath)
 	}
-	return exec.Command("yazi", path), nil
+	if !has("xdg-open") {
+		return errors.New("xdg-open is not installed")
+	}
+	return launch("xdg-open", contentPath)
+}
+
+func OpenWith(app string, contentPath string) error {
+	return launch(app, contentPath)
 }
 
 // RunInteractive runs a terminal UI in the foreground, attached to the current
 // terminal. It blocks until the program exits.
 func RunInteractive(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	return RunInteractiveCommand(cmd)
+	return RunInteractiveCommand(exec.Command(name, args...))
 }
 
 func RunInteractiveCommand(cmd *exec.Cmd) error {
@@ -224,29 +169,6 @@ func ReadYaziChooser(path string) ([]string, error) {
 		out = append(out, line)
 	}
 	return out, nil
-}
-
-// OpenApp opens a blob with its default application.
-func OpenApp(e *vault.Entry, dataPath string) error {
-	path, err := ViewLink(e, dataPath)
-	if err != nil {
-		path = dataPath
-	}
-	if runtime.GOOS == "darwin" && has("open") {
-		return launch("open", path)
-	}
-	if !has("xdg-open") {
-		return errors.New("xdg-open is not installed")
-	}
-	return launch("xdg-open", path)
-}
-
-func OpenWith(app string, e *vault.Entry, dataPath string) error {
-	path, err := ViewLink(e, dataPath)
-	if err != nil {
-		path = dataPath
-	}
-	return launch(app, path)
 }
 
 func launch(name string, args ...string) error {

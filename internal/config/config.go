@@ -30,18 +30,6 @@ func FilePath() (string, error) {
 	return filepath.Join(dir, "data-manager", "config.json"), nil
 }
 
-// CacheDir returns the root directory for disposable presentation files.
-func CacheDir() (string, error) {
-	if p := os.Getenv("DATA_CACHE"); p != "" {
-		return ExpandPath(p)
-	}
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return "", fmt.Errorf("find cache directory: %w", err)
-	}
-	return filepath.Join(dir, "data-manager"), nil
-}
-
 // DefaultVaultPath is used by "data init" when no path is given.
 func DefaultVaultPath() (string, error) {
 	home, err := os.UserHomeDir()

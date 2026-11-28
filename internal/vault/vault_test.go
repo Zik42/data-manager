@@ -1,12 +1,11 @@
 package vault
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 )
 
 func initTestVault(t *testing.T) *Vault {
@@ -38,34 +37,19 @@ func TestNewEmptyFileNamedAfterID(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := res.Entry
-	if e.Name != e.ID {
-		t.Fatalf("name = %q, id = %q", e.Name, e.ID)
-	}
-	if e.Kind != KindFile || e.Size != 0 || e.FileCount != 0 {
+	if e.Name != e.ID || e.Kind != KindFile || e.Size != 0 {
 		t.Fatalf("unexpected entry: %+v", e)
 	}
-	sum := sha256.Sum256(nil)
-	if e.SHA256 != hex.EncodeToString(sum[:]) {
-		t.Fatalf("empty file hash = %s", e.SHA256)
+	content := v.ContentPath(e)
+	if info, err := os.Stat(content); err != nil || info.Size() != 0 || !info.Mode().IsRegular() {
+		t.Fatalf("content: %+v %v", info, err)
 	}
-	if len(e.Tags) != 1 || e.Tags[0] != "empty" || e.Note != "note" {
-		t.Fatalf("metadata not stored: %+v", e)
+	if got, err := v.LoadEntry(e.ID); err != nil || got.Name != e.ID {
+		t.Fatalf("reload: %+v %v", got, err)
 	}
-	info, err := os.Stat(v.DataPath(e.ID))
-	if err != nil || info.Size() != 0 || !info.Mode().IsRegular() {
-		t.Fatalf("empty data file: %+v %v", info, err)
-	}
-	doctor, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{})
 	if err != nil || doctor.Errors != 0 {
 		t.Fatalf("doctor: %+v %v", doctor, err)
-	}
-	outDir := t.TempDir()
-	target, err := v.Export(e, outDir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(target) != e.ID {
-		t.Fatalf("exported name = %q, want %q", target, e.ID)
 	}
 }
 
@@ -75,78 +59,18 @@ func TestNewEmptyWithName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := file.Entry
-	if e.Name != "notes.txt" || e.Ext != ".txt" {
-		t.Fatalf("file entry = %+v", e)
+	if file.Entry.Name != "notes.txt" || file.Entry.Ext != ".txt" {
+		t.Fatalf("file entry = %+v", file.Entry)
 	}
-	outDir := t.TempDir()
-	target, err := v.Export(e, outDir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(target) != "notes.txt" {
-		t.Fatalf("exported = %s", target)
-	}
-
 	dir, err := v.NewEmpty(KindDir, "project", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dir.Entry.Name != "project" || dir.Entry.Ext != "" {
+	if dir.Entry.Name != "project" || dir.Entry.Kind != KindDir {
 		t.Fatalf("dir entry = %+v", dir.Entry)
 	}
 	if _, err := v.NewEmpty(KindFile, "../bad", nil, ""); err == nil {
 		t.Fatal("expected invalid name to fail")
-	}
-}
-
-func TestNewEmptyDirectoryNamedAfterID(t *testing.T) {
-	v := initTestVault(t)
-	res, err := v.NewEmpty(KindDir, "", nil, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := res.Entry
-	if e.Name != e.ID {
-		t.Fatalf("name = %q, id = %q", e.Name, e.ID)
-	}
-	if e.Kind != KindDir || e.Size != 0 || e.FileCount != 0 {
-		t.Fatalf("unexpected entry: %+v", e)
-	}
-	info, err := os.Stat(v.DataPath(e.ID))
-	if err != nil || !info.IsDir() {
-		t.Fatalf("empty data directory: %+v %v", info, err)
-	}
-	items, err := os.ReadDir(v.DataPath(e.ID))
-	if err != nil || len(items) != 0 {
-		t.Fatalf("directory is not empty: %v %v", items, err)
-	}
-	tree, err := v.LoadTree(e.ID)
-	if err != nil || len(tree.Entries) != 0 {
-		t.Fatalf("empty tree: %+v %v", tree, err)
-	}
-	doctor, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
-	if err != nil || doctor.Errors != 0 {
-		t.Fatalf("doctor: %+v %v", doctor, err)
-	}
-	outDir := t.TempDir()
-	target, err := v.Export(e, outDir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(target) != e.ID {
-		t.Fatalf("exported name = %q, want %q", target, e.ID)
-	}
-	items, err = os.ReadDir(target)
-	if err != nil || len(items) != 0 {
-		t.Fatalf("exported directory is not empty: %v %v", items, err)
-	}
-}
-
-func TestNewEmptyRejectsUnknownKind(t *testing.T) {
-	v := initTestVault(t)
-	if _, err := v.NewEmpty(Kind("other"), "", nil, ""); err == nil {
-		t.Fatal("expected an error for an unknown kind")
 	}
 }
 
@@ -160,19 +84,15 @@ func TestFileImportGetExportTrash(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := res.Entry
-	if e.Kind != KindFile || e.Size != 12 {
+	if e.Kind != KindFile || e.Name != "hello.txt" || e.Size != 12 {
 		t.Fatalf("unexpected entry: %+v", e)
 	}
-	if e.Tags[0] != "demo" {
-		t.Fatalf("tags not stored: %+v", e.Tags)
+	content := v.ContentPath(e)
+	if info, err := os.Stat(content); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("content mode: %+v %v", info, err)
 	}
-	data := v.DataPath(e.ID)
-	if _, err := os.Stat(data); err != nil {
-		t.Fatal(err)
-	}
-	sum, err := HashFile(data)
-	if err != nil || sum != e.SHA256 {
-		t.Fatalf("hash = %s, %v; want %s", sum, err, e.SHA256)
+	if got, err := os.ReadFile(content); err != nil || string(got) != "hello world\n" {
+		t.Fatalf("content = %q %v", got, err)
 	}
 
 	destDir := t.TempDir()
@@ -180,147 +100,113 @@ func TestFileImportGetExportTrash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "hello world\n" {
-		t.Fatalf("exported content = %q", got)
-	}
-	info, err := os.Stat(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o640 {
-		t.Fatalf("exported mode = %04o", info.Mode().Perm())
+	if filepath.Base(out) != "hello.txt" {
+		t.Fatalf("exported = %s", out)
 	}
 
 	if err := v.Remove(e, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(data); !os.IsNotExist(err) {
-		t.Fatalf("data still exists after soft delete: %v", err)
+	if _, err := os.Stat(v.BlobPath(e.ID)); !os.IsNotExist(err) {
+		t.Fatalf("wrapper still exists: %v", err)
 	}
-	if _, err := v.LoadTrashEntry(e.ID); err != nil {
-		t.Fatal(err)
+	trashed, err := v.LoadTrashEntry(e.ID)
+	if err != nil || trashed.Name != "hello.txt" {
+		t.Fatalf("trash entry: %+v %v", trashed, err)
 	}
 	if _, err := v.Restore(e.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(data); err != nil {
-		t.Fatalf("data missing after restore: %v", err)
+	if _, err := os.Stat(v.ContentPath(e)); err != nil {
+		t.Fatalf("restored content: %v", err)
 	}
 }
 
-func TestDirectoryImportRehashAndDoctor(t *testing.T) {
+func TestDirectoryImportRenameAndInPlaceEdit(t *testing.T) {
 	v := initTestVault(t)
 	src := filepath.Join(t.TempDir(), "project")
 	writeFile(t, filepath.Join(src, "go.mod"), "module demo\n", 0o644)
 	writeFile(t, filepath.Join(src, "cmd", "main.go"), "package main\n", 0o644)
-	writeFile(t, filepath.Join(src, "run.sh"), "#!/bin/sh\n", 0o755)
 	if err := os.MkdirAll(filepath.Join(src, "empty"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("go.mod", filepath.Join(src, "link")); err != nil {
-		t.Logf("symlink not supported: %v", err)
-	}
-
-	res, err := v.ImportPath(src, ImportOptions{Tags: []string{"project"}})
+	res, err := v.ImportPath(src, ImportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := res.Entry
-	if e.Kind != KindDir || e.FileCount != 3 {
+	if e.Kind != KindDir || e.Name != "project" || e.FileCount != 2 {
 		t.Fatalf("unexpected entry: %+v", e)
 	}
-	blob := v.DataPath(e.ID)
-	if info, err := os.Stat(blob); err != nil || !info.IsDir() {
-		t.Fatalf("directory blob missing: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(blob, "cmd", "main.go")); err != nil || string(got) != "package main\n" {
-		t.Fatalf("copied content = %q, %v", got, err)
-	}
-	if info, err := os.Stat(filepath.Join(blob, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
-		t.Fatalf("mode not preserved: %v %v", info, err)
+	content := v.ContentPath(e)
+	if got, err := os.ReadFile(filepath.Join(content, "cmd", "main.go")); err != nil || string(got) != "package main\n" {
+		t.Fatalf("content = %q %v", got, err)
 	}
 
-	doctor, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
-	if err != nil {
+	if err := v.Rename(e, "renamed-project"); err != nil {
 		t.Fatal(err)
 	}
-	if doctor.Errors != 0 {
-		t.Fatalf("doctor reported errors: %+v", doctor.Issues)
+	if e.Name != "renamed-project" {
+		t.Fatalf("name = %s", e.Name)
+	}
+	if _, err := os.Stat(filepath.Join(v.BlobPath(e.ID), "project")); !os.IsNotExist(err) {
+		t.Fatal("old root entry still exists")
+	}
+	reloaded, err := v.LoadEntry(e.ID)
+	if err != nil || reloaded.Name != "renamed-project" {
+		t.Fatalf("reloaded: %+v %v", reloaded, err)
 	}
 
-	oldHash := e.TreeSHA256
-	writeFile(t, filepath.Join(blob, "extra.txt"), "extra", 0o644)
-	doctor, err = Doctor([]*Vault{v}, DoctorOptions{Deep: true})
+	writeFile(t, filepath.Join(v.ContentPath(reloaded), "new.txt"), "new", 0o644)
+	after, err := v.LoadEntry(e.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doctor.Errors == 0 {
-		t.Fatal("doctor did not detect modified directory")
+	if after.FileCount != 3 || after.Size <= reloaded.Size {
+		t.Fatalf("in-place edit not reflected: before=%+v after=%+v", reloaded, after)
 	}
-	if err := v.Rehash(e); err != nil {
-		t.Fatal(err)
-	}
-	if e.TreeSHA256 == oldHash {
-		t.Fatal("tree hash did not change after rehash")
-	}
-	doctor, err = Doctor([]*Vault{v}, DoctorOptions{Deep: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if doctor.Errors != 0 {
-		t.Fatalf("doctor after rehash: %+v", doctor.Issues)
-	}
-
-	outDir := t.TempDir()
-	out, err := v.Export(e, outDir, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(out, "extra.txt")); err != nil || string(got) != "extra" {
-		t.Fatalf("exported dir content = %q, %v", got, err)
-	}
-	if _, err := os.Stat(filepath.Join(out, "empty")); err != nil {
-		t.Fatalf("empty dir not exported: %v", err)
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{})
+	if err != nil || doctor.Errors != 0 {
+		t.Fatalf("doctor: %+v %v", doctor, err)
 	}
 }
 
-func TestDoctorDetectsAndFixesOrphan(t *testing.T) {
+func TestDoctorStructureAndOrphanSidecar(t *testing.T) {
 	v := initTestVault(t)
-	id, err := NewID()
+	src := filepath.Join(t.TempDir(), "a.txt")
+	writeFile(t, src, "a", 0o644)
+	res, err := v.ImportPath(src, ImportOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	orphan := filepath.Join(v.Path, id)
-	if err := os.WriteFile(orphan, []byte("orphan"), 0o600); err != nil {
+	e := res.Entry
+
+	writeFile(t, filepath.Join(v.BlobPath(e.ID), "extra"), "x", 0o600)
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{})
+	if err != nil || doctor.Errors == 0 {
+		t.Fatalf("extra wrapper entry not detected: %+v %v", doctor, err)
+	}
+	if err := os.Remove(filepath.Join(v.BlobPath(e.ID), "extra")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
+
+	orphanID, err := NewID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Errors != 1 {
-		t.Fatalf("errors = %d, want 1: %+v", res.Errors, res.Issues)
-	}
-	res, err = Doctor([]*Vault{v}, DoctorOptions{Deep: true, Fix: true})
-	if err != nil {
+	if err := os.WriteFile(v.EntryPath(orphanID), []byte(`{"version":2,"id":"`+orphanID+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if res.Fixed == 0 {
-		t.Fatalf("nothing fixed: %+v", res)
+	doctor, err = Doctor([]*Vault{v}, DoctorOptions{})
+	if err != nil || doctor.Errors == 0 {
+		t.Fatalf("orphan sidecar not detected: %+v %v", doctor, err)
 	}
-	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
-		t.Fatalf("orphan still exists: %v", err)
+	doctor, err = Doctor([]*Vault{v}, DoctorOptions{Fix: true})
+	if err != nil || doctor.Fixed == 0 {
+		t.Fatalf("fix: %+v %v", doctor, err)
 	}
-	res, err = Doctor([]*Vault{v}, DoctorOptions{Deep: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Errors != 0 {
-		t.Fatalf("doctor after fix: %+v", res.Issues)
+	if _, err := os.Stat(v.EntryPath(orphanID)); !os.IsNotExist(err) {
+		t.Fatalf("orphan sidecar still exists: %v", err)
 	}
 }
 
@@ -331,31 +217,7 @@ func TestImportRejectsVaultInsideSource(t *testing.T) {
 	}
 }
 
-func TestImportDedupe(t *testing.T) {
-	v := initTestVault(t)
-	src := filepath.Join(t.TempDir(), "same.txt")
-	writeFile(t, src, "same", 0o644)
-	first, err := v.ImportPath(src, ImportOptions{Tags: []string{"one"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := v.ImportPath(src, ImportOptions{Tags: []string{"two"}, Dedupe: true, SearchVaults: []*Vault{v}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !second.Deduped || second.Entry.ID != first.Entry.ID {
-		t.Fatalf("expected dedupe to reuse %s, got %+v", first.Entry.ID, second)
-	}
-	e, err := v.LoadEntry(first.Entry.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(e.Tags) != 2 {
-		t.Fatalf("tags not merged: %+v", e.Tags)
-	}
-}
-
-func TestMergeCopiesAndDetectsConflict(t *testing.T) {
+func TestMergeCopiesAndUnionsTags(t *testing.T) {
 	a := initTestVault(t)
 	b := initTestVault(t)
 	src := filepath.Join(t.TempDir(), "data.txt")
@@ -365,67 +227,96 @@ func TestMergeCopiesAndDetectsConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	merged, err := Merge(b, []*Vault{a}, MergeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if merged.Copied != 1 || len(merged.Conflicts) != 0 {
-		t.Fatalf("merge = %+v", merged)
+	if err != nil || merged.Copied != 1 || len(merged.Conflicts) != 0 {
+		t.Fatalf("merge = %+v %v", merged, err)
 	}
 	e, err := b.LoadEntry(res.Entry.ID)
+	if err != nil || e.Name != "data.txt" {
+		t.Fatalf("target entry: %+v %v", e, err)
+	}
+	if got, err := os.ReadFile(b.ContentPath(e)); err != nil || string(got) != "one" {
+		t.Fatalf("target content = %q %v", got, err)
+	}
+	res2, err := a.ImportPath(src, ImportOptions{Tags: []string{"b"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if e.SHA256 != res.Entry.SHA256 {
-		t.Fatal("merged entry differs")
-	}
-
-	// Same UUID, different content must be a conflict. Update the metadata too:
-	// a stale hash is a doctor problem, not a legitimate second version.
-	writeFile(t, b.DataPath(e.ID), "two", 0o644)
-	e.Size = 3
-	e.SHA256, err = HashFile(b.DataPath(e.ID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.SaveEntry(e); err != nil {
-		t.Fatal(err)
-	}
-	merged, err = Merge(b, []*Vault{a}, MergeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(merged.Conflicts) != 1 {
-		t.Fatalf("expected one conflict, got %+v", merged)
+	if res2.Entry.ID == res.Entry.ID {
+		t.Fatal("expected a new id for a second import")
 	}
 }
 
-func TestTreeHashStableAcrossCopy(t *testing.T) {
-	src := filepath.Join(t.TempDir(), "tree")
-	writeFile(t, filepath.Join(src, "a", "b.txt"), "b", 0o644)
-	writeFile(t, filepath.Join(src, "z.txt"), "z", 0o600)
-	dst := filepath.Join(t.TempDir(), "copy")
-	built, err := BuildTree(src, dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	scanned, err := ScanTree(dst, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if built.Hash() != scanned.Hash() {
-		t.Fatalf("hash mismatch: %s != %s", built.Hash(), scanned.Hash())
-	}
-	if problems := CompareTrees(built, scanned, true); len(problems) != 0 {
-		t.Fatalf("unexpected differences: %v", problems)
-	}
-	found := false
-	for _, entry := range built.Entries {
-		if strings.HasSuffix(entry.Path, "b.txt") {
-			found = true
-			break
+func TestMigrateV1(t *testing.T) {
+	root := t.TempDir()
+	vaultPath := filepath.Join(root, "v1")
+	meta := filepath.Join(vaultPath, ".meta")
+	for _, dir := range []string{filepath.Join(meta, "entries"), filepath.Join(meta, "trees"), filepath.Join(meta, "trash"), filepath.Join(meta, "tmp")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !found {
-		t.Fatalf("nested file not in manifest: %+v", built.Entries)
+	vaultID, _ := NewID()
+	fileID, _ := NewID()
+	dirID, _ := NewID()
+	cfgData := map[string]any{"version": 1, "id": vaultID, "name": "v1", "created_at": time.Now().UTC()}
+	b, _ := json.Marshal(cfgData)
+	if err := os.WriteFile(filepath.Join(meta, "config.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(vaultPath, fileID), "v1 file", 0o644)
+	writeFile(t, filepath.Join(vaultPath, dirID, "x.txt"), "x", 0o644)
+	writeLegacyEntry(t, filepath.Join(meta, "entries", fileID+".json"), legacyEntry{
+		Version: 1, ID: fileID, Kind: KindFile, Name: "old.txt", ImportedAt: time.Now().UTC(), Tags: []string{"old"},
+	})
+	writeLegacyEntry(t, filepath.Join(meta, "entries", dirID+".json"), legacyEntry{
+		Version: 1, ID: dirID, Kind: KindDir, Name: "old-dir", ImportedAt: time.Now().UTC(),
+	})
+
+	rep, err := MigrateVault(vaultPath, true)
+	if err != nil || rep.Blobs != 2 {
+		t.Fatalf("dry run: %+v %v", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(vaultPath, fileID)); err != nil {
+		t.Fatal("dry run changed file blob")
+	}
+	rep, err = MigrateVault(vaultPath, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Backup == "" {
+		t.Fatal("expected metadata backup")
+	}
+	v, err := Open(vaultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := v.LoadEntry(fileID)
+	if err != nil || f.Name != "old.txt" || f.Kind != KindFile {
+		t.Fatalf("migrated file: %+v %v", f, err)
+	}
+	if got, err := os.ReadFile(v.ContentPath(f)); err != nil || string(got) != "v1 file" {
+		t.Fatalf("migrated file content = %q %v", got, err)
+	}
+	d, err := v.LoadEntry(dirID)
+	if err != nil || d.Name != "old-dir" || d.Kind != KindDir {
+		t.Fatalf("migrated dir: %+v %v", d, err)
+	}
+	if _, err := os.Stat(filepath.Join(v.ContentPath(d), "x.txt")); err != nil {
+		t.Fatal(err)
+	}
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{})
+	if err != nil || doctor.Errors != 0 {
+		t.Fatalf("doctor after migration: %+v %v", doctor, err)
+	}
+}
+
+func writeLegacyEntry(t *testing.T, path string, e legacyEntry) {
+	t.Helper()
+	b, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
