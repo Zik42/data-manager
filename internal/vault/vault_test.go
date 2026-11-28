@@ -1,6 +1,8 @@
 package vault
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,94 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 	}
 	if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNewEmptyFileNamedAfterID(t *testing.T) {
+	v := initTestVault(t)
+	res, err := v.NewEmpty(KindFile, []string{"empty"}, "note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := res.Entry
+	if e.Name != e.ID {
+		t.Fatalf("name = %q, id = %q", e.Name, e.ID)
+	}
+	if e.Kind != KindFile || e.Size != 0 || e.FileCount != 0 {
+		t.Fatalf("unexpected entry: %+v", e)
+	}
+	sum := sha256.Sum256(nil)
+	if e.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Fatalf("empty file hash = %s", e.SHA256)
+	}
+	if len(e.Tags) != 1 || e.Tags[0] != "empty" || e.Note != "note" {
+		t.Fatalf("metadata not stored: %+v", e)
+	}
+	info, err := os.Stat(v.DataPath(e.ID))
+	if err != nil || info.Size() != 0 || !info.Mode().IsRegular() {
+		t.Fatalf("empty data file: %+v %v", info, err)
+	}
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
+	if err != nil || doctor.Errors != 0 {
+		t.Fatalf("doctor: %+v %v", doctor, err)
+	}
+	outDir := t.TempDir()
+	target, err := v.Export(e, outDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(target) != e.ID {
+		t.Fatalf("exported name = %q, want %q", target, e.ID)
+	}
+}
+
+func TestNewEmptyDirectoryNamedAfterID(t *testing.T) {
+	v := initTestVault(t)
+	res, err := v.NewEmpty(KindDir, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := res.Entry
+	if e.Name != e.ID {
+		t.Fatalf("name = %q, id = %q", e.Name, e.ID)
+	}
+	if e.Kind != KindDir || e.Size != 0 || e.FileCount != 0 {
+		t.Fatalf("unexpected entry: %+v", e)
+	}
+	info, err := os.Stat(v.DataPath(e.ID))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("empty data directory: %+v %v", info, err)
+	}
+	items, err := os.ReadDir(v.DataPath(e.ID))
+	if err != nil || len(items) != 0 {
+		t.Fatalf("directory is not empty: %v %v", items, err)
+	}
+	tree, err := v.LoadTree(e.ID)
+	if err != nil || len(tree.Entries) != 0 {
+		t.Fatalf("empty tree: %+v %v", tree, err)
+	}
+	doctor, err := Doctor([]*Vault{v}, DoctorOptions{Deep: true})
+	if err != nil || doctor.Errors != 0 {
+		t.Fatalf("doctor: %+v %v", doctor, err)
+	}
+	outDir := t.TempDir()
+	target, err := v.Export(e, outDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(target) != e.ID {
+		t.Fatalf("exported name = %q, want %q", target, e.ID)
+	}
+	items, err = os.ReadDir(target)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("exported directory is not empty: %v %v", items, err)
+	}
+}
+
+func TestNewEmptyRejectsUnknownKind(t *testing.T) {
+	v := initTestVault(t)
+	if _, err := v.NewEmpty(Kind("other"), nil, ""); err == nil {
+		t.Fatal("expected an error for an unknown kind")
 	}
 }
 

@@ -62,6 +62,24 @@ data export <id> ~/Desktop   # copy out under the original name
 `data import` prints the blob id to stdout. Human-readable progress goes to
 stderr, so scripts can use the id directly.
 
+### New empty blobs
+
+`data new` creates an empty file blob whose display name is the same UUID as
+its id:
+
+```sh
+id=$(data new)
+path=$(data get "$id")
+cp something "$path"
+data rehash "$id"
+
+data new --dir        # empty directory blob, named after its id
+```
+
+A new file is created with mode `0600`, a new directory with `0700`. Until you
+write into it, the blob is empty and `data export <id>` uses the UUID as the
+filename.
+
 ## Vault format
 
 ```
@@ -128,6 +146,7 @@ intentional edits to directory blobs.
 
 ```
 data init [path] [--name NAME] [--default]
+data new [--dir] [-t TAG] [-m NOTE] [--vault V]
 data import <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
 data get <id|prefix> [--vault V]
 data open <id|prefix> [--app] [--with APP] [--raw] [--print] [--vault V]
