@@ -28,7 +28,7 @@ func newImportCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import [--pick [start-dir]] | <file|dir|->...",
 		Short: "Import files or directory trees as blobs",
-		Long:  "Import files or directories. With --pick, open yazi and select one or more paths interactively. A directory becomes one UUID-named directory blob with its contents preserved as-is. Use - to read a file from stdin.",
+		Long:  "Import files or directories. With --pick, open yazi and select one or more paths interactively. Each input becomes <uuid>/<name>, with a directory stored as <uuid>/<dirname>/. Use - to read a file from stdin.",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if pick {
 				if len(args) > 1 {

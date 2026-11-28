@@ -54,9 +54,10 @@ func newMigrateCmd() *cobra.Command {
 			}
 			var reports []*vault.MigrationReport
 			var failures []string
+			var warnings []string
 			for _, p := range paths {
 				if _, err := os.Stat(p); err != nil {
-					failures = append(failures, fmt.Sprintf("%s: %v", p, err))
+					warnings = append(warnings, fmt.Sprintf("%s: %v", p, err))
 					continue
 				}
 				rep, err := vault.MigrateVault(p, dryRun)
@@ -67,7 +68,7 @@ func newMigrateCmd() *cobra.Command {
 				reports = append(reports, rep)
 			}
 			if jsonOutput {
-				if err := ui.JSON(os.Stdout, map[string]any{"reports": reports, "failures": failures}); err != nil {
+				if err := ui.JSON(os.Stdout, map[string]any{"reports": reports, "failures": failures, "warnings": warnings}); err != nil {
 					return err
 				}
 			} else {
@@ -79,6 +80,9 @@ func newMigrateCmd() *cobra.Command {
 					for _, action := range rep.Actions {
 						fmt.Println("  " + action)
 					}
+				}
+				for _, warning := range warnings {
+					ui.Warnf("%s", warning)
 				}
 				for _, failure := range failures {
 					ui.Warnf("%s", failure)
