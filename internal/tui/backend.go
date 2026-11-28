@@ -74,7 +74,7 @@ func (b *Backend) newEmpty(kind vault.Kind) (item, error) {
 	if err != nil {
 		return item{}, err
 	}
-	res, err := target.NewEmpty(kind, nil, "")
+	res, err := target.NewEmpty(kind, "", nil, "")
 	if err != nil {
 		return item{}, err
 	}

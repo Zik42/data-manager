@@ -180,6 +180,54 @@ func newGetCmd() *cobra.Command {
 	return cmd
 }
 
+type viewOutput struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Kind  string `json:"kind"`
+	Vault string `json:"vault"`
+	Path  string `json:"path"`
+	Raw   string `json:"raw"`
+}
+
+func newViewCmd() *cobra.Command {
+	var (
+		vaultRef string
+		raw      bool
+	)
+	cmd := &cobra.Command{
+		Use:   "view <id|prefix>",
+		Short: "Print the path that open would use",
+		Long:  "Print the path that `data open` would pass to yazi or a file manager. For files this is a disposable symlink with the original name and extension; directories use their real path. Use --raw for the actual UUID path.",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			rt, err := loadRuntime(true)
+			if err != nil {
+				return err
+			}
+			loc, err := rt.resolveOne(args[0], vaultRef)
+			if err != nil {
+				return err
+			}
+			dataPath := loc.Vault.DataPath(loc.Entry.ID)
+			path, err := opener.ViewPath(loc.Entry, dataPath, raw)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return ui.JSON(os.Stdout, viewOutput{
+					ID: loc.Entry.ID, Name: loc.Entry.Name, Kind: string(loc.Entry.Kind),
+					Vault: loc.Vault.Path, Path: path, Raw: dataPath,
+				})
+			}
+			fmt.Println(path)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&vaultRef, "vault", "", "limit lookup to one vault")
+	cmd.Flags().BoolVar(&raw, "raw", false, "print the actual UUID path")
+	return cmd
+}
+
 func newOpenCmd() *cobra.Command {
 	var (
 		vaultRef string
@@ -207,7 +255,11 @@ func newOpenCmd() *cobra.Command {
 			}
 			dataPath := loc.Vault.DataPath(loc.Entry.ID)
 			if printIt {
-				fmt.Println(dataPath)
+				path, err := opener.ViewPath(loc.Entry, dataPath, raw)
+				if err != nil {
+					return err
+				}
+				fmt.Println(path)
 				return nil
 			}
 			if jsonOutput {
@@ -229,7 +281,7 @@ func newOpenCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&app, "app", false, "open with the default application")
 	cmd.Flags().StringVar(&with, "with", "", "open with a specific application")
 	cmd.Flags().BoolVar(&raw, "raw", false, "open the actual UUID path instead of the pretty name")
-	cmd.Flags().BoolVar(&printIt, "print", false, "print the blob path instead of opening it")
+	cmd.Flags().BoolVar(&printIt, "print", false, "print the path that would be opened instead of opening it")
 	return cmd
 }
 

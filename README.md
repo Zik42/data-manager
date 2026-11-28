@@ -59,6 +59,7 @@ data init ~/vault            # create and register a vault
 data import ~/photo.jpg -t photos
 data list
 data get <id>                # path to the raw blob
+data view <id>               # pretty path for scripts / external tools
 data open <id>               # open in yazi (or a GUI file manager)
 data open --app <id>         # open with the default application
 data export <id> ~/Desktop   # copy out under the original name
@@ -70,8 +71,8 @@ stderr, so scripts can use the id directly.
 
 ### New empty blobs
 
-`data new` creates an empty file blob whose display name is the same UUID as
-its id:
+`data new` creates an empty file blob. Without `--name`, its display name is
+the same UUID as its id:
 
 ```sh
 id=$(data new)
@@ -79,12 +80,13 @@ path=$(data get "$id")
 cp something "$path"
 data rehash "$id"
 
-data new --dir        # empty directory blob, named after its id
+data new --name notes.txt          # display name and export name are notes.txt
+data new --dir --name project      # empty directory blob
 ```
 
 A new file is created with mode `0600`, a new directory with `0700`. Until you
-write into it, the blob is empty and `data export <id>` uses the UUID as the
-filename.
+write into it, the blob is empty and `data export <id>` uses the display name
+(or the UUID if no name was given).
 
 ### Picking files with yazi
 
@@ -163,7 +165,16 @@ Yazi, a GUI file manager or `xdg-open` therefore see a normal `report.pdf`.
 Directory blobs are opened directly because the names inside are already
 preserved. `data open --raw` opens the actual UUID path, and `data get` always
 returns the raw path. `data open --app` uses the default application,
-`--with APP` a specific one, and `--print` only prints the path.
+`--with APP` a specific one, and `--print` prints the path that would be opened.
+
+`data view` is the script-friendly version of that:
+
+```sh
+data view <id>          # pretty path with the original name/extension
+data view --raw <id>    # raw UUID path, same as data get
+```
+
+For directories both forms return the real directory path.
 
 `FILE_MANAGER` overrides the default opener. If yazi is absent, the command
 falls back to Nautilus, Dolphin, Thunar, Nemo or `xdg-open`.
@@ -217,9 +228,10 @@ dashboard needs an interactive terminal.
 ```
 data -i [--no-color]             # interactive dashboard
 data init [path] [--name NAME] [--default]
-data new [--dir] [-t TAG] [-m NOTE] [--vault V]
+data new [--name NAME] [--dir] [-t TAG] [-m NOTE] [--vault V]
 data import [--pick [start-dir]] | <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
 data get <id|prefix> [--vault V]
+data view <id|prefix> [--raw] [--vault V]
 data open <id|prefix> [--app] [--with APP] [--raw] [--print] [--vault V]
 data list [--ext EXT] [--tag T] [--kind file|dir] [--vault V] [--sort KEY] [--limit N] [--ids] [--long]
 data show <id|prefix> [--json] [--vault V]

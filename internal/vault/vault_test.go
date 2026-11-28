@@ -33,7 +33,7 @@ func writeFile(t *testing.T, path, content string, mode os.FileMode) {
 
 func TestNewEmptyFileNamedAfterID(t *testing.T) {
 	v := initTestVault(t)
-	res, err := v.NewEmpty(KindFile, []string{"empty"}, "note")
+	res, err := v.NewEmpty(KindFile, "", []string{"empty"}, "note")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,9 +69,40 @@ func TestNewEmptyFileNamedAfterID(t *testing.T) {
 	}
 }
 
+func TestNewEmptyWithName(t *testing.T) {
+	v := initTestVault(t)
+	file, err := v.NewEmpty(KindFile, "notes.txt", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := file.Entry
+	if e.Name != "notes.txt" || e.Ext != ".txt" {
+		t.Fatalf("file entry = %+v", e)
+	}
+	outDir := t.TempDir()
+	target, err := v.Export(e, outDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(target) != "notes.txt" {
+		t.Fatalf("exported = %s", target)
+	}
+
+	dir, err := v.NewEmpty(KindDir, "project", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir.Entry.Name != "project" || dir.Entry.Ext != "" {
+		t.Fatalf("dir entry = %+v", dir.Entry)
+	}
+	if _, err := v.NewEmpty(KindFile, "../bad", nil, ""); err == nil {
+		t.Fatal("expected invalid name to fail")
+	}
+}
+
 func TestNewEmptyDirectoryNamedAfterID(t *testing.T) {
 	v := initTestVault(t)
-	res, err := v.NewEmpty(KindDir, nil, "")
+	res, err := v.NewEmpty(KindDir, "", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +145,7 @@ func TestNewEmptyDirectoryNamedAfterID(t *testing.T) {
 
 func TestNewEmptyRejectsUnknownKind(t *testing.T) {
 	v := initTestVault(t)
-	if _, err := v.NewEmpty(Kind("other"), nil, ""); err == nil {
+	if _, err := v.NewEmpty(Kind("other"), "", nil, ""); err == nil {
 		t.Fatal("expected an error for an unknown kind")
 	}
 }

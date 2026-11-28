@@ -101,6 +101,7 @@ func newRootCmd() *cobra.Command {
 		newNewCmd(),
 		newImportCmd(),
 		newGetCmd(),
+		newViewCmd(),
 		newOpenCmd(),
 		newListCmd(),
 		newShowCmd(),

@@ -8,6 +8,30 @@ import (
 	"github.com/Zik42/data-manager/internal/vault"
 )
 
+func TestViewPath(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("DATA_CACHE", cache)
+	data := filepath.Join(t.TempDir(), "blob")
+	if err := os.WriteFile(data, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := &vault.Entry{ID: "01a21fb3-00b8-7e8c-ab9c-d1dc76e40718", Kind: vault.KindFile, Name: "report.pdf"}
+	pretty, err := ViewPath(e, data, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(pretty) != "report.pdf" {
+		t.Fatalf("pretty path = %s", pretty)
+	}
+	raw, err := ViewPath(e, data, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw != data {
+		t.Fatalf("raw path = %s, want %s", raw, data)
+	}
+}
+
 func TestReadYaziChooser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "chooser")
 	if err := os.WriteFile(path, []byte("/tmp/a\n/tmp/b\n\n/tmp/a\n"), 0o600); err != nil {

@@ -22,14 +22,15 @@ type newOutput struct {
 func newNewCmd() *cobra.Command {
 	var (
 		dir      bool
+		name     string
 		tags     []string
 		note     string
 		vaultRef string
 	)
 	cmd := &cobra.Command{
-		Use:   "new",
-		Short: "Create a new empty blob named after its id",
-		Long:  "Create an empty file or directory blob. The display name is the same UUID as the blob id, so `data get <id>` returns vault/<id> and export uses the UUID as its filename.",
+		Use:   "new [--name NAME] [--dir]",
+		Short: "Create a new empty blob",
+		Long:  "Create an empty file or directory blob. Without --name the display name is the same UUID as the blob id; with --name it is used for presentation and export.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := loadRuntime(true)
@@ -47,7 +48,7 @@ func newNewCmd() *cobra.Command {
 			if dir {
 				kind = vault.KindDir
 			}
-			res, err := target.NewEmpty(kind, tags, note)
+			res, err := target.NewEmpty(kind, name, tags, note)
 			if err != nil {
 				return err
 			}
@@ -67,12 +68,17 @@ func newNewCmd() *cobra.Command {
 			}
 			fmt.Println(out.ID)
 			if !quiet {
-				ui.Successf("created empty %s blob %s (name = id)", out.Kind, out.ID)
+				if out.Name == out.ID {
+					ui.Successf("created empty %s blob %s (name = id)", out.Kind, out.ID)
+				} else {
+					ui.Successf("created empty %s blob %s (%s)", out.Kind, out.ID, out.Name)
+				}
 			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&dir, "dir", false, "create an empty directory blob instead of a file")
+	cmd.Flags().StringVar(&name, "name", "", "optional display name (default: blob id)")
 	cmd.Flags().StringArrayVarP(&tags, "tag", "t", nil, "tag to attach (repeatable)")
 	cmd.Flags().StringVarP(&note, "note", "m", "", "note to attach")
 	cmd.Flags().StringVar(&vaultRef, "vault", "", "create in a specific vault")

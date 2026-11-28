@@ -7,13 +7,20 @@ import (
 	"time"
 )
 
-// NewEmpty creates a new empty file or directory blob. Its display name is the
-// same string as its id, so the UUID is also the human-visible filename.
-func (v *Vault) NewEmpty(kind Kind, tags []string, note string) (_ *ImportResult, err error) {
+// NewEmpty creates a new empty file or directory blob. If name is empty, the
+// display name is the same string as its id.
+func (v *Vault) NewEmpty(kind Kind, name string, tags []string, note string) (_ *ImportResult, err error) {
 	if kind != KindFile && kind != KindDir {
 		return nil, fmt.Errorf("invalid kind %q", kind)
 	}
 	id, err := NewID()
+	if err != nil {
+		return nil, err
+	}
+	if name == "" {
+		name = id
+	}
+	name, err = SanitizeName(name)
 	if err != nil {
 		return nil, err
 	}
@@ -33,8 +40,11 @@ func (v *Vault) NewEmpty(kind Kind, tags []string, note string) (_ *ImportResult
 		id:        id,
 		kind:      kind,
 		tempPath:  temp,
-		name:      id,
+		name:      name,
 		createdAt: now,
+	}
+	if kind == KindFile {
+		p.ext = filepath.Ext(name)
 	}
 	switch kind {
 	case KindFile:
