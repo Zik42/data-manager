@@ -7,7 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Zik42/data-manager/internal/ui"
-	"github.com/Zik42/data-manager/internal/vault"
+	"github.com/Zik42/data-manager/pkg/vault"
 )
 
 type newOutput struct {

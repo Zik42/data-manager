@@ -7,7 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/Zik42/data-manager/internal/vault"
+	"github.com/Zik42/data-manager/pkg/vault"
 )
 
 func testBackend(t *testing.T) Backend {

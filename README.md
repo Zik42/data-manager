@@ -23,6 +23,9 @@ vault/
 data import ~/Downloads/report.pdf
 # 019b2c3d-...
 
+data adopt ~/journal --name journal -t app:journal
+# 019b2c3e-... (moved, not copied)
+
 data get 019b2c3d-...
 # /home/zik/vault/019b2c3d-.../report.pdf
 
@@ -95,6 +98,22 @@ data new --dir --name project      # <uuid>/project/
 A new file is created with mode `0600`, a new directory with `0700`. There is
 no hash or rehash step: edit the real file and the next `data list`/`get` sees
 the current size and name.
+
+### Adopting an existing directory
+
+`data adopt` moves an existing file or directory into the vault by rename. It
+is meant for turning an app data directory into a blob without copying gigabytes
+of data. The source and the vault must be on the same filesystem.
+
+```sh
+data adopt ~/journal --name journal -t app:journal --dry-run
+data adopt ~/journal --name journal -t app:journal
+data adopt --undo <id> ~/journal          # move the blob back
+```
+
+`--dry-run` prints the source, kind, size, file count and target vault. The
+real command prints the new blob id on stdout. `--undo` requires a destination
+that does not exist yet.
 
 ### Picking files with yazi
 
@@ -245,6 +264,8 @@ Imports and exports run in the background with a spinner. `--no-color` and
 data -i [--no-color]             # interactive dashboard
 data init [path] [--name NAME] [--default]
 data new [--name NAME] [--dir] [-t TAG] [-m NOTE] [--vault V]
+data adopt <path> [--name NAME] [-t TAG] [-m NOTE] [--vault V] [--dry-run]
+data adopt --undo <id|prefix> <dest> [--vault V]
 data import [--pick [start-dir]] | <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--vault V]
 data get <id|prefix> [--vault V]
 data open <id|prefix> [--app] [--with APP] [--vault V]
@@ -309,6 +330,20 @@ Environment overrides:
 - `DATA_VAULT` — use only this vault;
 - `DATA_VAULTS` — colon-separated ad-hoc vault list.
 
+## Library
+
+`pkg/vault` is the public Go API. It exposes `Open`, `OpenDefault`, `OpenAll`,
+`ScanEntries`, `NewEmpty`, `ImportPath`, `AdoptPath`, `Unadopt`, `Resolve` and
+the entry types. The `internal/*` trees stay private to the CLI.
+
+```go
+v, err := vault.OpenDefault()
+entry, err := v.AdoptPath("~/journal", vault.AdoptOptions{
+    Name: "journal",
+    Tags: []string{"app:journal"},
+})
+```
+
 ## Notes and limitations
 
 - There are no content hashes: no bit-rot verification and no dedupe command.
@@ -319,6 +354,8 @@ Environment overrides:
   files (sockets, FIFOs, devices) are rejected.
 - Directory sizes and file counts are computed by walking the tree, so `list`
   can be slower for huge directories.
+- `data adopt` needs the source and the vault on one filesystem; otherwise it
+  refuses and points at `data import --move`.
 - Format 1 is not supported; run `data migrate` once.
 
 ## Development

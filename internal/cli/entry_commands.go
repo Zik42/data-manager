@@ -13,7 +13,7 @@ import (
 
 	"github.com/Zik42/data-manager/internal/opener"
 	"github.com/Zik42/data-manager/internal/ui"
-	"github.com/Zik42/data-manager/internal/vault"
+	"github.com/Zik42/data-manager/pkg/vault"
 )
 
 func newImportCmd() *cobra.Command {

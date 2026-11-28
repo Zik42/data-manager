@@ -9,7 +9,7 @@ import (
 
 	cfg "github.com/Zik42/data-manager/internal/config"
 	"github.com/Zik42/data-manager/internal/ui"
-	"github.com/Zik42/data-manager/internal/vault"
+	"github.com/Zik42/data-manager/pkg/vault"
 )
 
 func newMigrateCmd() *cobra.Command {

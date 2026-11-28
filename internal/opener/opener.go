@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	cfg "github.com/Zik42/data-manager/internal/config"
-	"github.com/Zik42/data-manager/internal/vault"
+	"github.com/Zik42/data-manager/pkg/vault"
 )
 
 // Reveal opens the real blob content in yazi when available and interactive,

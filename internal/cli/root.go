@@ -99,6 +99,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(
 		newInitCmd(),
 		newNewCmd(),
+		newAdoptCmd(),
 		newImportCmd(),
 		newGetCmd(),
 		newOpenCmd(),
