@@ -31,6 +31,8 @@ cd "$(data get <uuid>)"
 - Soft delete to a trash, restore, and `data gc`.
 - Tags, search, prefixes, JSON output, shell completion and optional `fzf` picker.
 - Interactive dashboard (`data -i`) for browsing and managing blobs.
+- Yazi multi-select picker for `data import --pick` and dashboard adds.
+- Extension filters in `data list` and `data find`.
 - `data open` launches yazi when it is available.
 
 ## Install
@@ -83,6 +85,27 @@ data new --dir        # empty directory blob, named after its id
 A new file is created with mode `0600`, a new directory with `0700`. Until you
 write into it, the blob is empty and `data export <id>` uses the UUID as the
 filename.
+
+### Picking files with yazi
+
+```sh
+data import --pick
+data import --pick ~/Downloads
+```
+
+Yazi opens as a picker. Select one or more files/directories with Space and
+press Enter to import all of them. `--tag`, `--note`, `--move` and `--dedupe`
+still apply to the batch.
+
+### Filtering by extension
+
+```sh
+data list --ext pdf
+data list --ext .pdf,.md
+data find report --ext pdf
+```
+
+The extension is matched case-insensitively; the leading dot is optional.
 
 ## Vault format
 
@@ -166,7 +189,8 @@ terminal:
 g / G       top / bottom
 enter / o   open in yazi
 O           open the raw UUID path in yazi
-a           import a file or directory
+a           import with yazi (space selects multiple)
+A           import by typed path
 n / N       new empty file / directory
 d / D       move to trash / delete permanently
 u           undo the last soft delete
@@ -183,8 +207,10 @@ Ctrl+r      refresh
 q           quit
 ```
 
-Imports and exports run in the background with a spinner. `--no-color` and
-`NO_COLOR` are respected. The dashboard needs an interactive terminal.
+`a` launches yazi as a picker: select any number of files or directories with
+Space and press Enter. `A` is the manual path prompt. Imports and exports run in
+the background with a spinner. `--no-color` and `NO_COLOR` are respected. The
+dashboard needs an interactive terminal.
 
 ## Commands
 
@@ -192,15 +218,15 @@ Imports and exports run in the background with a spinner. `--no-color` and
 data -i [--no-color]             # interactive dashboard
 data init [path] [--name NAME] [--default]
 data new [--dir] [-t TAG] [-m NOTE] [--vault V]
-data import <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
+data import [--pick [start-dir]] | <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
 data get <id|prefix> [--vault V]
 data open <id|prefix> [--app] [--with APP] [--raw] [--print] [--vault V]
-data list [--tag T] [--kind file|dir] [--vault V] [--sort KEY] [--limit N] [--ids] [--long]
+data list [--ext EXT] [--tag T] [--kind file|dir] [--vault V] [--sort KEY] [--limit N] [--ids] [--long]
 data show <id|prefix> [--json] [--vault V]
 data cat <id|prefix> [--vault V]
 data export <id|prefix> [dest] [--force] [--vault V]
 data rename <id|prefix> <name> [--vault V]
-data find <query> [--tag T] [--kind file|dir] [--vault V]
+data find <query> [--ext EXT] [--tag T] [--kind file|dir] [--vault V]
 data tag add|rm <id|prefix> <tag>...
 data tag list <id|prefix>
 data rm <id|prefix> [--hard] [--yes] [--vault V]

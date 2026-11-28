@@ -23,16 +23,25 @@ func newImportCmd() *cobra.Command {
 		note     string
 		move     bool
 		dedupe   bool
+		pick     bool
 		vaultRef string
 	)
 	cmd := &cobra.Command{
-		Use:   "import <file|dir|->...",
+		Use:   "import [--pick [start-dir]] | <file|dir|->...",
 		Short: "Import files or directory trees as blobs",
-		Long:  "Import a file or a whole directory. A directory becomes one UUID-named directory blob with its contents preserved as-is. Use - to read a file from stdin.",
-		Args:  cobra.MinimumNArgs(1),
+		Long:  "Import files or directories. With --pick, open yazi and select one or more paths interactively. A directory becomes one UUID-named directory blob with its contents preserved as-is. Use - to read a file from stdin.",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if pick {
+				if len(args) > 1 {
+					return errors.New("--pick accepts at most one starting directory")
+				}
+				return nil
+			}
+			return cobra.MinimumNArgs(1)(cmd, args)
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if name != "" && len(args) > 1 {
-				return errors.New("--name can only be used with a single input")
+			if name != "" && (len(args) > 1 || pick) {
+				return errors.New("--name can only be used with a single explicit input")
 			}
 			if move {
 				for _, arg := range args {
@@ -60,8 +69,29 @@ func newImportCmd() *cobra.Command {
 				Dedupe:       dedupe,
 				SearchVaults: rt.vaults,
 			}
-			outputs := make([]importOutput, 0, len(args))
-			for _, arg := range args {
+			paths := args
+			if pick {
+				start := ""
+				if len(args) == 1 {
+					start = args[0]
+				}
+				picked, err := opener.PickYazi(start)
+				if err != nil {
+					return err
+				}
+				if len(picked) == 0 {
+					if jsonOutput {
+						return ui.JSON(os.Stdout, []importOutput{})
+					}
+					if !quiet {
+						ui.Noticef("no files selected")
+					}
+					return nil
+				}
+				paths = picked
+			}
+			outputs := make([]importOutput, 0, len(paths))
+			for _, arg := range paths {
 				var res *vault.ImportResult
 				if arg == "-" {
 					res, err = target.ImportReader(os.Stdin, name, opts)
@@ -107,6 +137,7 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&note, "note", "m", "", "note to attach")
 	cmd.Flags().BoolVar(&move, "move", false, "remove the source after a successful import")
 	cmd.Flags().BoolVar(&dedupe, "dedupe", false, "reuse an existing blob with identical content")
+	cmd.Flags().BoolVarP(&pick, "pick", "p", false, "choose files or directories with yazi (multiple selection)")
 	cmd.Flags().StringVar(&vaultRef, "vault", "", "import into a specific vault (default: default vault)")
 	return cmd
 }
@@ -204,6 +235,7 @@ func newOpenCmd() *cobra.Command {
 
 type listOptions struct {
 	tags    []string
+	exts    []string
 	kind    string
 	vault   string
 	sortBy  string
@@ -253,6 +285,7 @@ func newFindCmd() *cobra.Command {
 
 func addListFlags(cmd *cobra.Command, opts *listOptions) {
 	cmd.Flags().StringArrayVarP(&opts.tags, "tag", "t", nil, "filter by tag (repeatable, all must match)")
+	cmd.Flags().StringArrayVar(&opts.exts, "ext", nil, "filter by extension (repeatable or comma-separated)")
 	cmd.Flags().StringVar(&opts.kind, "kind", "", "filter by kind: file or dir")
 	cmd.Flags().StringVar(&opts.vault, "vault", "", "limit to one vault")
 	cmd.Flags().StringVar(&opts.sortBy, "sort", opts.sortBy, "sort by imported, name, size, created or id")
@@ -276,6 +309,7 @@ func runList(rt *appCtx, opts listOptions) error {
 	}
 	views, scanErrs := rt.allEntries(opts.vault)
 	scanWarnings(scanErrs)
+	exts := normalizeExts(opts.exts)
 	filtered := views[:0]
 	query := strings.ToLower(strings.TrimSpace(opts.query))
 	for _, view := range views {
@@ -283,6 +317,9 @@ func runList(rt *appCtx, opts listOptions) error {
 			continue
 		}
 		if !hasAllTags(view.Entry, opts.tags) {
+			continue
+		}
+		if len(exts) > 0 && !hasAnyExt(view.Entry, exts) {
 			continue
 		}
 		if query != "" && !matchesQuery(view.Entry, query) {
@@ -333,6 +370,43 @@ func runList(rt *appCtx, opts listOptions) error {
 	}
 	ui.Table(headers, rows)
 	return nil
+}
+
+func normalizeExts(values []string) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			part = strings.ToLower(strings.TrimSpace(part))
+			part = strings.TrimPrefix(part, ".")
+			if part == "" {
+				continue
+			}
+			ext := "." + part
+			if !seen[ext] {
+				seen[ext] = true
+				out = append(out, ext)
+			}
+		}
+	}
+	return out
+}
+
+func hasAnyExt(e *vault.Entry, exts []string) bool {
+	if e.Kind != vault.KindFile || e.Ext == "" {
+		return false
+	}
+	ext := strings.ToLower(e.Ext)
+	if !strings.HasPrefix(ext, ".") {
+		ext = "." + ext
+	}
+	name := strings.ToLower(e.Name)
+	for _, want := range exts {
+		if ext == want || strings.HasSuffix(name, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasAllTags(e *vault.Entry, tags []string) bool {

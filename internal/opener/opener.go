@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	cfg "github.com/Zik42/data-manager/internal/config"
 	"github.com/Zik42/data-manager/internal/vault"
@@ -146,13 +147,83 @@ func YaziCommand(e *vault.Entry, dataPath string, raw bool) (*exec.Cmd, error) {
 // terminal. It blocks until the program exits.
 func RunInteractive(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	return RunInteractiveCommand(cmd)
+}
+
+func RunInteractiveCommand(cmd *exec.Cmd) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("run %s: %w", name, err)
+		return fmt.Errorf("run %s: %w", cmd.Path, err)
 	}
 	return nil
+}
+
+// NewYaziPicker prepares an interactive yazi invocation that writes selected
+// paths to a temporary chooser file. The caller owns the file and should pass
+// it to ReadYaziChooser and remove it afterwards.
+func NewYaziPicker(startDir string) (*exec.Cmd, string, error) {
+	if !has("yazi") {
+		return nil, "", errors.New("yazi is not installed")
+	}
+	f, err := os.CreateTemp("", "data-manager-yazi-picker-*")
+	if err != nil {
+		return nil, "", err
+	}
+	chooser := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(chooser)
+		return nil, "", err
+	}
+	args := []string{"--chooser-file", chooser}
+	if startDir != "" {
+		expanded, err := cfg.ExpandPath(startDir)
+		if err != nil {
+			_ = os.Remove(chooser)
+			return nil, "", err
+		}
+		args = append(args, expanded)
+	}
+	return exec.Command("yazi", args...), chooser, nil
+}
+
+// PickYazi opens yazi in the foreground and returns the selected paths.
+func PickYazi(startDir string) ([]string, error) {
+	if !isTerminal() {
+		return nil, errors.New("the yazi picker needs an interactive terminal")
+	}
+	cmd, chooser, err := NewYaziPicker(startDir)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(chooser)
+	if err := RunInteractiveCommand(cmd); err != nil {
+		return nil, err
+	}
+	return ReadYaziChooser(chooser)
+}
+
+// ReadYaziChooser reads one selected path per line, ignoring empty lines.
+func ReadYaziChooser(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []string
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" || seen[line] {
+			continue
+		}
+		seen[line] = true
+		out = append(out, line)
+	}
+	return out, nil
 }
 
 // OpenApp opens a blob with its default application.

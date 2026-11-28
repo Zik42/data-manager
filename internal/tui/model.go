@@ -79,6 +79,11 @@ type yaziDoneMsg struct {
 	err error
 }
 
+type pickerDoneMsg struct {
+	err     error
+	chooser string
+}
+
 type Model struct {
 	backend Backend
 	styles  styles
@@ -306,6 +311,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.reload("")
 		return m, nil
+	case pickerDoneMsg:
+		m.busy = false
+		paths, readErr := opener.ReadYaziChooser(msg.chooser)
+		_ = os.Remove(msg.chooser)
+		if msg.err != nil {
+			m.setStatus(msg.err.Error(), true)
+			return m, nil
+		}
+		if readErr != nil {
+			m.setStatus(readErr.Error(), true)
+			return m, nil
+		}
+		if len(paths) == 0 {
+			m.setStatus("no files selected", false)
+			return m, nil
+		}
+		m.busy = true
+		m.status = fmt.Sprintf("importing %d selected path(s)...", len(paths))
+		m.statusErr = false
+		backend := m.backend
+		return m, tea.Batch(func() tea.Msg {
+			var imported int
+			var lastID string
+			var firstErr error
+			for _, path := range paths {
+				it, err := backend.importPath(path)
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+					continue
+				}
+				imported++
+				lastID = it.Entry.ID
+			}
+			if firstErr != nil {
+				return actionDoneMsg{
+					err:      fmt.Errorf("imported %d of %d paths: %w", imported, len(paths), firstErr),
+					selectID: lastID,
+				}
+			}
+			return actionDoneMsg{
+				message:  fmt.Sprintf("imported %d path(s)", imported),
+				selectID: lastID,
+			}
+		}, m.spinner.Tick)
 	}
 
 	if m.mode == modeInput || m.mode == modeFilter {
@@ -406,6 +457,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "O":
 		return m.openYazi(true)
 	case "a":
+		return m.startYaziPicker()
+	case "A":
 		return m.startInput(actionImport, "Import path", "", "file or directory; ~ is expanded")
 	case "n":
 		return m.newEmpty(vault.KindFile)
@@ -667,6 +720,20 @@ func (m Model) undoDelete() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) startYaziPicker() (tea.Model, tea.Cmd) {
+	cmd, chooser, err := opener.NewYaziPicker("")
+	if err != nil {
+		m.setStatus(err.Error(), true)
+		return m, nil
+	}
+	m.busy = true
+	m.status = "select files in yazi (space toggles, enter confirms)"
+	m.statusErr = false
+	return m, tea.ExecProcess(cmd, func(err error) tea.Msg {
+		return pickerDoneMsg{err: err, chooser: chooser}
+	})
+}
+
 func (m Model) openYazi(raw bool) (tea.Model, tea.Cmd) {
 	it, ok := m.selected()
 	if !ok {
@@ -832,7 +899,7 @@ func (m Model) headerView() string {
 
 func (m Model) footerView() string {
 	return m.styles.dim.Render(truncate(
-		"q quit  o open  a add  n new  d trash  D delete  r rename  t tags  x export  R rehash  / filter  s sort  ? help",
+		"q quit  o open  a pick  n new  d trash  D delete  r rename  t tags  x export  R rehash  / filter  s sort  ? help",
 		m.width-1,
 	))
 }
@@ -922,7 +989,8 @@ func (m Model) helpText() string {
 		m.styles.title.Render("Blobs"),
 		"  enter / o     open in yazi",
 		"  O             open raw UUID path in yazi",
-		"  a             import file or directory",
+		"  a             import with yazi (multiple selection)",
+		"  A             import by typed path",
 		"  n / N         new empty file / directory",
 		"  d / D         move to trash / delete permanently",
 		"  u             undo last soft delete",
