@@ -60,19 +60,38 @@ func ViewLink(e *vault.Entry, dataPath string) (string, error) {
 	return link, nil
 }
 
-// Reveal opens the blob in the file manager. raw shows the actual UUID path;
-// otherwise files are shown through a human-named symlink.
+// ViewPath returns the path used for presentation. With raw set, it is the
+// actual UUID path; otherwise files use a human-named symlink.
+func ViewPath(e *vault.Entry, dataPath string, raw bool) (string, error) {
+	if raw {
+		return dataPath, nil
+	}
+	path, err := ViewLink(e, dataPath)
+	if err != nil {
+		return dataPath, nil
+	}
+	return path, nil
+}
+
+// Reveal opens the blob in yazi when available and interactive, otherwise in a
+// GUI file manager. raw shows the actual UUID path; files normally use a
+// human-named symlink.
 func Reveal(e *vault.Entry, dataPath string, raw bool) error {
-	path := dataPath
-	if !raw {
-		p, err := ViewLink(e, dataPath)
-		if err != nil {
-			p = dataPath
-		}
-		path = p
+	path, err := ViewPath(e, dataPath, raw)
+	if err != nil {
+		return err
 	}
 	if fm := os.Getenv("FILE_MANAGER"); fm != "" {
+		if filepath.Base(fm) == "yazi" {
+			if !isTerminal() {
+				return errors.New("yazi requires an interactive terminal; use --app or --print")
+			}
+			return RunInteractive(fm, path)
+		}
 		return launch(fm, path)
+	}
+	if has("yazi") && isTerminal() {
+		return RunInteractive("yazi", path)
 	}
 	if runtime.GOOS == "darwin" && has("open") {
 		if e.Kind == vault.KindDir {
@@ -107,8 +126,33 @@ func Reveal(e *vault.Entry, dataPath string, raw bool) error {
 		}
 		return launch("xdg-open", filepath.Dir(path))
 	default:
-		return errors.New("no file manager found (install nautilus, dolphin, thunar, nemo or xdg-open)")
+		return errors.New("no file manager found (install yazi, nautilus, dolphin, thunar, nemo or xdg-open)")
 	}
+}
+
+// YaziCommand builds an interactive yazi command for use with tea.ExecProcess.
+func YaziCommand(e *vault.Entry, dataPath string, raw bool) (*exec.Cmd, error) {
+	if !has("yazi") {
+		return nil, errors.New("yazi is not installed")
+	}
+	path, err := ViewPath(e, dataPath, raw)
+	if err != nil {
+		return nil, err
+	}
+	return exec.Command("yazi", path), nil
+}
+
+// RunInteractive runs a terminal UI in the foreground, attached to the current
+// terminal. It blocks until the program exits.
+func RunInteractive(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("run %s: %w", name, err)
+	}
+	return nil
 }
 
 // OpenApp opens a blob with its default application.
@@ -145,4 +189,14 @@ func launch(name string, args ...string) error {
 func has(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
+}
+
+func isTerminal() bool {
+	for _, f := range []*os.File{os.Stdin, os.Stdout} {
+		info, err := f.Stat()
+		if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+			return false
+		}
+	}
+	return true
 }

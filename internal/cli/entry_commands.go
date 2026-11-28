@@ -159,8 +159,8 @@ func newOpenCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "open <id|prefix>",
-		Short: "Reveal a blob in the file manager",
-		Long:  "Reveal a blob in the file manager. File blobs are shown through a disposable symlink with their original name and extension. Use --app to open with the default application, --with for a specific one, or --raw to show the UUID path.",
+		Short: "Open a blob in yazi or a file manager",
+		Long:  "Open a blob in yazi when it is installed and a terminal is available, otherwise fall back to a GUI file manager. File blobs are shown through a disposable symlink with their original name and extension. Use --app to open with the default application, --with for a specific one, or --raw to show the UUID path.",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if app && with != "" {
@@ -197,7 +197,7 @@ func newOpenCmd() *cobra.Command {
 	cmd.Flags().StringVar(&vaultRef, "vault", "", "limit lookup to one vault")
 	cmd.Flags().BoolVar(&app, "app", false, "open with the default application")
 	cmd.Flags().StringVar(&with, "with", "", "open with a specific application")
-	cmd.Flags().BoolVar(&raw, "raw", false, "reveal the actual UUID path")
+	cmd.Flags().BoolVar(&raw, "raw", false, "open the actual UUID path instead of the pretty name")
 	cmd.Flags().BoolVar(&printIt, "print", false, "print the blob path instead of opening it")
 	return cmd
 }

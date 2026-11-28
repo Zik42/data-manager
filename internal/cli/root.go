@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Zik42/data-manager/internal/tui"
 	"github.com/Zik42/data-manager/internal/ui"
 )
 
@@ -16,9 +17,10 @@ var (
 	buildCommit  = "none"
 	buildDate    = "unknown"
 
-	jsonOutput bool
-	quiet      bool
-	noColor    bool
+	jsonOutput  bool
+	quiet       bool
+	noColor     bool
+	interactive bool
 )
 
 type exitError struct {
@@ -64,13 +66,35 @@ func newRootCmd() *cobra.Command {
 		Version:       buildVersion,
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Args:          cobra.NoArgs,
 		PersistentPreRun: func(cmd *cobra.Command, args []string) {
 			ui.SetColor(!noColor)
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !interactive {
+				return cmd.Help()
+			}
+			if jsonOutput {
+				return errors.New("--json cannot be used with --interactive")
+			}
+			rt, err := loadRuntime(false)
+			if err != nil {
+				return err
+			}
+			if len(rt.vaults) == 0 {
+				return errors.New("no usable vaults; run `data init` or `data vault add <path>`")
+			}
+			return tui.Run(tui.Backend{
+				Cfg:     rt.cfg,
+				Vaults:  rt.vaults,
+				Default: rt.def,
+			}, ui.ColorEnabled())
 		},
 	}
 	root.PersistentFlags().BoolVar(&jsonOutput, "json", false, "machine-readable JSON output")
 	root.PersistentFlags().BoolVar(&quiet, "quiet", false, "suppress human-readable progress/summary output")
 	root.PersistentFlags().BoolVar(&noColor, "no-color", false, "disable colors")
+	root.PersistentFlags().BoolVarP(&interactive, "interactive", "i", false, "open the interactive dashboard")
 
 	root.AddCommand(
 		newInitCmd(),

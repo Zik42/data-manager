@@ -30,10 +30,13 @@ cd "$(data get <uuid>)"
 - Multiple vaults with a union view and safe `data merge`.
 - Soft delete to a trash, restore, and `data gc`.
 - Tags, search, prefixes, JSON output, shell completion and optional `fzf` picker.
+- Interactive dashboard (`data -i`) for browsing and managing blobs.
+- `data open` launches yazi when it is available.
 
 ## Install
 
-Requirements: Go 1.27+.
+Requirements: Go 1.27+. For `data open`, install yazi (preferred) or a GUI
+file manager.
 
 ```sh
 make build
@@ -54,9 +57,10 @@ data init ~/vault            # create and register a vault
 data import ~/photo.jpg -t photos
 data list
 data get <id>                # path to the raw blob
-data open <id>               # reveal in the file manager
+data open <id>               # open in yazi (or a GUI file manager)
 data open --app <id>         # open with the default application
 data export <id> ~/Desktop   # copy out under the original name
+data -i                      # interactive dashboard
 ```
 
 `data import` prints the blob id to stdout. Human-readable progress goes to
@@ -124,17 +128,22 @@ overwrites: the same UUID with different content is reported as a conflict.
 ## Opening files and extensions
 
 Blobs have no extension. The original name and MIME type are stored in the
-entry. `data open` creates a disposable symlink in the cache with the original
-name:
+entry. `data open` uses yazi by default when it is installed and the command is
+running in a terminal. It creates a disposable symlink in the cache with the
+original name:
 
 ```
 ~/.cache/data-manager/open/<uuid>/report.pdf -> ~/vault/<uuid>
 ```
 
-The file manager and `xdg-open` therefore see a normal `report.pdf`. Directory
-blobs are opened directly because the names inside are already preserved.
-`data open --raw` reveals the actual UUID path, and `data get` always returns
-the raw path.
+Yazi, a GUI file manager or `xdg-open` therefore see a normal `report.pdf`.
+Directory blobs are opened directly because the names inside are already
+preserved. `data open --raw` opens the actual UUID path, and `data get` always
+returns the raw path. `data open --app` uses the default application,
+`--with APP` a specific one, and `--print` only prints the path.
+
+`FILE_MANAGER` overrides the default opener. If yazi is absent, the command
+falls back to Nautilus, Dolphin, Thunar, Nemo or `xdg-open`.
 
 The presentation symlink is not a copy. In-place edits are visible, but editors
 that save by replacing the file may replace the symlink instead of the blob.
@@ -142,9 +151,45 @@ For reliable editing use `data export`, edit, `data import --move`, or edit
 `$(data get <id>)` and run `data rehash <id>`. Rehash is also needed after
 intentional edits to directory blobs.
 
+## Dashboard
+
+```sh
+data -i
+```
+
+`data -i` opens a full-screen dashboard over all registered vaults. It shows
+the same metadata as `data list` and lets you manage blobs without leaving the
+terminal:
+
+```
+↑/k ↓/j     move
+g / G       top / bottom
+enter / o   open in yazi
+O           open the raw UUID path in yazi
+a           import a file or directory
+n / N       new empty file / directory
+d / D       move to trash / delete permanently
+u           undo the last soft delete
+r           rename
+t           edit tags
+m           edit note
+x           export
+R           rehash
+v           cycle the default vault
+/           filter
+s           cycle sort
+Ctrl+r      refresh
+?           help
+q           quit
+```
+
+Imports and exports run in the background with a spinner. `--no-color` and
+`NO_COLOR` are respected. The dashboard needs an interactive terminal.
+
 ## Commands
 
 ```
+data -i [--no-color]             # interactive dashboard
 data init [path] [--name NAME] [--default]
 data new [--dir] [-t TAG] [-m NOTE] [--vault V]
 data import <file|dir|->... [-t TAG] [-m NOTE] [--name NAME] [--move] [--dedupe] [--vault V]
@@ -233,5 +278,6 @@ make build
 The repository includes a `.mise.toml` pinning Go 1.27.4 for mise users.
 `mise install` (or `mise use`) makes the `go` shim resolve locally.
 
-The code is intentionally close to the standard library: Cobra, UUID, MIME
-sniffing and file locking are the only external dependencies.
+The CLI is intentionally close to the standard library. The dashboard uses
+Bubble Tea, Bubbles and Lip Gloss; the rest is Cobra, UUID, MIME sniffing and
+file locking.

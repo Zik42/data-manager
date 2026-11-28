@@ -80,8 +80,8 @@ func HumanSize(n int64) string {
 }
 
 func ShortID(id string) string {
-	if len(id) > 12 {
-		return id[:12]
+	if len(id) > 16 {
+		return id[:16]
 	}
 	return id
 }
