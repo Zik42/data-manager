@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,10 @@ import (
 
 	cfg "github.com/Zik42/data-manager/internal/config"
 )
+
+// ErrNoVault means no usable vault is configured. Other errors point at a
+// broken config or an unreadable vault and should not be swallowed.
+var ErrNoVault = errors.New("no vaults configured")
 
 // ConfigPath returns the user config path used by data-manager.
 func ConfigPath() (string, error) {
@@ -59,7 +64,7 @@ func OpenAll() ([]*Vault, error) {
 		if len(errs) > 0 {
 			return nil, fmt.Errorf("no usable vaults: %s", strings.Join(errs, "; "))
 		}
-		return nil, fmt.Errorf("no vaults configured; run `data init` or `data vault add <path>`")
+		return nil, fmt.Errorf("%w; run `data init` or `data vault add <path>`", ErrNoVault)
 	}
 	return vaults, nil
 }
